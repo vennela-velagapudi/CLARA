@@ -1,0 +1,64 @@
+# CLARA — API Documentation (Phase 3A)
+
+Base URL (local development): `http://127.0.0.1:8000`
+
+Interactive OpenAPI / Swagger UI (when running locally): `http://127.0.0.1:8000/docs`
+
+All clinical responses are strictly scoped to the requested patient (`subject_id`), preserve nullable clinical fields and textual clinical codes, and attach `source_reference` identifiers pointing to the underlying PostgreSQL records.
+
+---
+
+## 1. Running the API Locally
+
+```powershell
+.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+---
+
+## 2. Health Endpoints
+
+### `GET /health`
+Returns application liveness, active dataset metadata (`MIMIC-IV Clinical Database Demo 2.2`), `notes_module_available: false`, and local-only privacy flags.
+
+### `GET /api/v1/health/database`
+Checks PostgreSQL connectivity (`clara_db`), verifies all `22` clinical/dictionary tables are accessible, and reports honest `pgvector` status (`available_on_server`, `enabled_in_database`, `clinical_embeddings_vector_column_type`, `vector_search_ready`). Returns `503` if PostgreSQL is unreachable.
+
+### `GET /api/v1/health/llm`
+Queries local Ollama (`GET /api/tags`) and reports `status` (`healthy`, `degraded`, or `unavailable`), `reachable`, `configured_model`, `configured_model_available`, `configured_embedding_model`, `configured_embedding_model_available`, `available_models`, and `deterministic_fallback_enabled`.
+
+---
+
+## 3. Patient & Clinical Retrieval Endpoints (`/api/v1/patients`)
+
+All patient endpoints validate `subject_id > 0` (`422` on non-integer or `<= 0`; `404` when `subject_id` does not exist in `patients`). Paginated endpoints accept `limit` (`1..200`) and `offset` (`>= 0`) and return `{ "items": [...], "pagination": { "total", "limit", "offset", "has_more" } }`.
+
+| Method & Path | Query Parameters | Description |
+| :--- | :--- | :--- |
+| `GET /api/v1/patients` | `limit` (default `20`), `offset` (default `0`), `gender` (`M`/`F`, optional) | Paginated patient directory with admission and ICU stay counts |
+| `GET /api/v1/patients/{subject_id}` | — | Patient demographics, structured record counts across all clinical tables, and explicit missing-data notices |
+| `GET /api/v1/patients/{subject_id}/admissions` | `limit` (`50`), `offset` (`0`) | Chronological hospital encounters (`admittime DESC`) preserving nullable `deathtime`, `discharge_location`, `edregtime`, `edouttime` |
+| `GET /api/v1/patients/{subject_id}/diagnoses` | `hadm_id` (optional), `limit` (`50`), `offset` (`0`) | ICD-9/ICD-10 diagnoses joined with `d_icd_diagnoses.long_title`, preserving string `icd_code` |
+| `GET /api/v1/patients/{subject_id}/labs` | `hadm_id` (optional), `abnormal_only` (`false`), `limit` (`50`), `offset` (`0`) | Laboratory results joined with `d_labitems`, preserving nullable `hadm_id` (outpatient/ED labs) and nullable `valuenum` |
+| `GET /api/v1/patients/{subject_id}/medications` | `hadm_id` (optional), `limit` (`50`), `offset` (`0`) | Prescriptions preserving string `ndc`, `gsn`, `formulary_drug_cd`, and `is_stoptime_before_starttime` |
+| `GET /api/v1/patients/{subject_id}/procedures` | `hadm_id` (optional), `limit` (`50`), `offset` (`0`) | Combined hospital ICD procedures (`procedures_icd` + `d_icd_procedures`) and ICU bedside procedures (`icu_procedureevents` + `d_items`) |
+| `GET /api/v1/patients/{subject_id}/timeline` | `hadm_id` (optional), `limit` (`50`), `offset` (`0`) | Unified chronological timeline (`event_time DESC`) across admissions, ICU stays, transfers, service handoffs, procedures, and microbiology |
+| `GET /api/v1/patients/{subject_id}/icu-stays` | `limit` (`50`), `offset` (`0`) | Patient-scoped ICU stays (`icustays`) |
+| `GET /api/v1/patients/{subject_id}/transfers` | `limit` (`50`), `offset` (`0`) | Patient-scoped care-unit and ED transfers (`transfers`, nullable `hadm_id` preserved) |
+| `GET /api/v1/patients/{subject_id}/services` | `limit` (`50`), `offset` (`0`) | Clinical service transitions (`services`) reflecting physician team handoffs |
+| `GET /api/v1/patients/{subject_id}/microbiology` | `limit` (`50`), `offset` (`0`) | Culture specimens, organisms, susceptibilities, and comments (`microbiologyevents`, nullable `hadm_id` preserved) |
+| `GET /api/v1/patients/{subject_id}/summary-preview` | `use_llm` (default `true`) | Phase 3A longitudinal summary foundation using local Ollama with strict Pydantic validation and deterministic fallback |
+
+---
+
+## 4. Standard Error Responses
+
+Internal stack traces, SQL queries, and credentials are never returned to clients.
+
+| HTTP Status | `error` Code | Trigger |
+| :--- | :--- | :--- |
+| `401` | `http_error` | Missing or invalid Bearer / `X-API-Key` token when `API_AUTH_ENABLED=true` |
+| `404` | `patient_not_found` | Requested `subject_id` does not exist in `patients` |
+| `422` | `validation_error` | Invalid path/query parameter type or range (e.g., `subject_id <= 0`, `limit > 200`) |
+| `503` | `database_error` / `llm_*` | Local PostgreSQL or local Ollama unavailable (when fallback is disabled) |
+| `500` | `internal_server_error` | Generic safe fallback for unexpected server errors |

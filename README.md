@@ -88,12 +88,31 @@ Copy [`.env.example`](.env.example) to `.env` and fill in your local `POSTGRES_H
 # Run live database validation and generate docs/database-validation-report.md
 .venv\Scripts\python.exe scripts/database/validate_db.py
 
-# Run full Pytest suite (Phase 1 cleaning + Phase 2 database integration)
+# Run full Pytest suite (Phase 1 cleaning + Phase 2 database + Phase 3A backend/LLM)
 .venv\Scripts\python.exe -m pytest tests/ -v
 
 # Safely reset local development schema (localhost only; runs alembic downgrade base -> upgrade head)
 .venv\Scripts\python.exe scripts/database/reset_db.py --yes
 ```
+
+#### 4. Phase 3A — Local FastAPI Backend & Local Ollama Integration
+
+```powershell
+# Start the local FastAPI backend (reads PostgreSQL & Ollama config from .env)
+.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+
+# Verify health endpoints locally
+#   GET http://127.0.0.1:8000/health
+#   GET http://127.0.0.1:8000/api/v1/health/database
+#   GET http://127.0.0.1:8000/api/v1/health/llm
+#   GET http://127.0.0.1:8000/docs
+```
+
+For full backend design, API endpoints, local Ollama model selection (`llama3.2:latest` + `nomic-embed-text:latest`), and privacy controls, see:
+- [`docs/backend-architecture.md`](docs/backend-architecture.md)
+- [`docs/api-documentation.md`](docs/api-documentation.md)
+- [`docs/local-llm-setup.md`](docs/local-llm-setup.md)
+- [`docs/security-and-privacy.md`](docs/security-and-privacy.md)
 
 ---
 
@@ -102,7 +121,8 @@ Copy [`.env.example`](.env.example) to `.env` and fill in your local `POSTGRES_H
 - **Phase 0 — Repository & Dataset Audit (Completed):** Independent repository setup, permanent rules (`AGENTS.md`), `.gitignore` protections, architecture/dataset documentation, and metadata-only dataset audit (`scripts/inspect_dataset.py`).
 - **Phase 1 — MIMIC-IV Demo 2.2 Data Cleaning & Validation (Completed):** Verified source-to-target schema mapping (22 selected tables, 10 excluded), modular cleaning pipeline (`scripts/data_cleaning/`), Parquet exports under local `data/processed/`, referential integrity verification (43/43 checks), clinical code string preservation, missingness preservation, automated Pytest suite, and [`docs/data-cleaning-report.md`](docs/data-cleaning-report.md).
 - **Phase 2 — PostgreSQL Database Integration (Completed):** Normalized 22-table clinical/dictionary schema + future-ready `clinical_embeddings` table (`backend/db/`), Alembic migrations (`alembic/`), transactional idempotent Parquet ingestion (`scripts/database/`), composite indexes, honest `pgvector` status detection, 10-check Pytest suite (`tests/test_database.py`), and [`docs/database-validation-report.md`](docs/database-validation-report.md).
-- **Phase 3 — Backend Retrieval API & Local AI Synthesis (Next):** FastAPI services, patient-scoped SQL retrieval, local Ollama integration with source citations, deterministic fallback, and extensibility for future authorized clinical-note embeddings.
+- **Phase 3A — Backend Foundation, API Development & Local LLM Integration (Completed):** Modular FastAPI backend (`backend/`), strictly patient-scoped SQL retrieval across all 10 clinical domains, paginated v1 endpoints + unified chronological timeline, local-only Ollama client (`llama3.2:latest`) with structured JSON validation and deterministic fallback, replaceable local embedding interface (`nomic-embed-text:latest`), and automated API/LLM Pytest suite (`tests/test_api_and_llm.py`).
+- **Phase 3B — Expanded Clinical Workflows & Retrieval Hardening (Next):** Doctor handoff brief endpoints, trend aggregation endpoints, and optional `pgvector` / authorized clinical-note integration when available.
 - **Phase 4 — Clinical Frontend Interface & End-to-End Verification:** Next.js 16 + React 19 clinician UI with longitudinal timelines, Recharts visualizations, Jest/Pytest verification, and privacy compliance checks.
 
 ---

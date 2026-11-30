@@ -1,0 +1,249 @@
+"""Patient-scoped clinical retrieval and longitudinal summary foundation routes."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Path, Query
+from sqlalchemy.orm import Session
+
+from backend.api.deps import get_db_session_dep, get_ollama_client
+from backend.core.config import AppSettings, get_app_settings
+from backend.core.security import AuthContext, require_clinical_access
+from backend.llm.ollama_client import OllamaClient
+from backend.retrieval.clinical_repository import ClinicalRepository
+from backend.schemas.clinical import (
+    AdmissionItem,
+    DiagnosisItem,
+    IcuStayItem,
+    LabEventItem,
+    MedicationItem,
+    MicrobiologyItem,
+    PatientDetailResponse,
+    PatientSummaryItem,
+    ProcedureItem,
+    ServiceItem,
+    TimelineEventItem,
+    TransferItem,
+)
+from backend.schemas.common import PaginatedResponse
+from backend.schemas.summary import LongitudinalSummaryResponse
+from backend.services.summary_service import LongitudinalSummaryService
+
+router = APIRouter(
+    prefix="/patients",
+    tags=["Patients"],
+    dependencies=[Depends(require_clinical_access)],
+)
+
+SubjectIdParam = Annotated[int, Path(gt=0, description="MIMIC-IV patient subject_id")]
+LimitParam = Annotated[int, Query(ge=1, le=200, description="Maximum items per page")]
+OffsetParam = Annotated[int, Query(ge=0, description="Zero-based pagination offset")]
+HadmFilterParam = Annotated[int | None, Query(gt=0, description="Optional hospital admission hadm_id filter")]
+
+
+@router.get(
+    "",
+    response_model=PaginatedResponse[PatientSummaryItem],
+    summary="List patients in MIMIC-IV Demo 2.2 with encounter counts",
+)
+def list_patients(
+    limit: LimitParam = 20,
+    offset: OffsetParam = 0,
+    gender: Annotated[str | None, Query(pattern="^[MFmf]$")] = None,
+    session: Session = Depends(get_db_session_dep),
+    _auth: AuthContext = Depends(require_clinical_access),
+) -> PaginatedResponse[PatientSummaryItem]:
+    repo = ClinicalRepository(session)
+    return repo.list_patients(limit=limit, offset=offset, gender=gender)
+
+
+@router.get(
+    "/{subject_id}",
+    response_model=PatientDetailResponse,
+    summary="Retrieve patient demographics and structured domain counts",
+)
+def get_patient(
+    subject_id: SubjectIdParam,
+    session: Session = Depends(get_db_session_dep),
+) -> PatientDetailResponse:
+    return ClinicalRepository(session).get_patient_detail(subject_id)
+
+
+@router.get(
+    "/{subject_id}/admissions",
+    response_model=PaginatedResponse[AdmissionItem],
+    summary="Retrieve patient-scoped hospital admissions",
+)
+def get_patient_admissions(
+    subject_id: SubjectIdParam,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    session: Session = Depends(get_db_session_dep),
+) -> PaginatedResponse[AdmissionItem]:
+    return ClinicalRepository(session).get_admissions(subject_id, limit=limit, offset=offset)
+
+
+@router.get(
+    "/{subject_id}/diagnoses",
+    response_model=PaginatedResponse[DiagnosisItem],
+    summary="Retrieve patient-scoped ICD diagnoses joined with descriptions",
+)
+def get_patient_diagnoses(
+    subject_id: SubjectIdParam,
+    hadm_id: HadmFilterParam = None,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    session: Session = Depends(get_db_session_dep),
+) -> PaginatedResponse[DiagnosisItem]:
+    return ClinicalRepository(session).get_diagnoses(
+        subject_id, hadm_id=hadm_id, limit=limit, offset=offset
+    )
+
+
+@router.get(
+    "/{subject_id}/labs",
+    response_model=PaginatedResponse[LabEventItem],
+    summary="Retrieve patient-scoped laboratory results (preserving nullable hadm_id and valuenum)",
+)
+def get_patient_labs(
+    subject_id: SubjectIdParam,
+    hadm_id: HadmFilterParam = None,
+    abnormal_only: bool = False,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    session: Session = Depends(get_db_session_dep),
+) -> PaginatedResponse[LabEventItem]:
+    return ClinicalRepository(session).get_labs(
+        subject_id,
+        hadm_id=hadm_id,
+        abnormal_only=abnormal_only,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/{subject_id}/medications",
+    response_model=PaginatedResponse[MedicationItem],
+    summary="Retrieve patient-scoped prescriptions preserving text NDC/GSN codes",
+)
+def get_patient_medications(
+    subject_id: SubjectIdParam,
+    hadm_id: HadmFilterParam = None,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    session: Session = Depends(get_db_session_dep),
+) -> PaginatedResponse[MedicationItem]:
+    return ClinicalRepository(session).get_medications(
+        subject_id, hadm_id=hadm_id, limit=limit, offset=offset
+    )
+
+
+@router.get(
+    "/{subject_id}/procedures",
+    response_model=PaginatedResponse[ProcedureItem],
+    summary="Retrieve patient-scoped ICD and ICU bedside procedures",
+)
+def get_patient_procedures(
+    subject_id: SubjectIdParam,
+    hadm_id: HadmFilterParam = None,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    session: Session = Depends(get_db_session_dep),
+) -> PaginatedResponse[ProcedureItem]:
+    return ClinicalRepository(session).get_procedures(
+        subject_id, hadm_id=hadm_id, limit=limit, offset=offset
+    )
+
+
+@router.get(
+    "/{subject_id}/timeline",
+    response_model=PaginatedResponse[TimelineEventItem],
+    summary="Retrieve unified chronological patient-scoped clinical timeline",
+)
+def get_patient_timeline(
+    subject_id: SubjectIdParam,
+    hadm_id: HadmFilterParam = None,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    session: Session = Depends(get_db_session_dep),
+) -> PaginatedResponse[TimelineEventItem]:
+    return ClinicalRepository(session).get_timeline(
+        subject_id, hadm_id=hadm_id, limit=limit, offset=offset
+    )
+
+
+@router.get(
+    "/{subject_id}/icu-stays",
+    response_model=PaginatedResponse[IcuStayItem],
+    summary="Retrieve patient-scoped ICU stays",
+)
+def get_patient_icu_stays(
+    subject_id: SubjectIdParam,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    session: Session = Depends(get_db_session_dep),
+) -> PaginatedResponse[IcuStayItem]:
+    return ClinicalRepository(session).get_icu_stays(subject_id, limit=limit, offset=offset)
+
+
+@router.get(
+    "/{subject_id}/transfers",
+    response_model=PaginatedResponse[TransferItem],
+    summary="Retrieve patient-scoped hospital and care-unit transfers",
+)
+def get_patient_transfers(
+    subject_id: SubjectIdParam,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    session: Session = Depends(get_db_session_dep),
+) -> PaginatedResponse[TransferItem]:
+    return ClinicalRepository(session).get_transfers(subject_id, limit=limit, offset=offset)
+
+
+@router.get(
+    "/{subject_id}/services",
+    response_model=PaginatedResponse[ServiceItem],
+    summary="Retrieve patient-scoped hospital service handoffs",
+)
+def get_patient_services(
+    subject_id: SubjectIdParam,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    session: Session = Depends(get_db_session_dep),
+) -> PaginatedResponse[ServiceItem]:
+    return ClinicalRepository(session).get_services(subject_id, limit=limit, offset=offset)
+
+
+@router.get(
+    "/{subject_id}/microbiology",
+    response_model=PaginatedResponse[MicrobiologyItem],
+    summary="Retrieve patient-scoped microbiology culture and susceptibility records",
+)
+def get_patient_microbiology(
+    subject_id: SubjectIdParam,
+    limit: LimitParam = 50,
+    offset: OffsetParam = 0,
+    session: Session = Depends(get_db_session_dep),
+) -> PaginatedResponse[MicrobiologyItem]:
+    return ClinicalRepository(session).get_microbiology(subject_id, limit=limit, offset=offset)
+
+
+@router.get(
+    "/{subject_id}/summary-preview",
+    response_model=LongitudinalSummaryResponse,
+    summary="Phase 3A longitudinal summary foundation (local Ollama with deterministic fallback)",
+)
+def get_patient_summary_preview(
+    subject_id: SubjectIdParam,
+    use_llm: bool = Query(
+        default=True,
+        description="Set false to force deterministic structured fallback without calling Ollama.",
+    ),
+    session: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
+    ollama: OllamaClient = Depends(get_ollama_client),
+) -> LongitudinalSummaryResponse:
+    service = LongitudinalSummaryService(session, settings=settings, ollama_client=ollama)
+    return service.generate_summary(subject_id, use_llm=use_llm)
