@@ -95,22 +95,29 @@ Copy [`.env.example`](.env.example) to `.env` and fill in your local `POSTGRES_H
 .venv\Scripts\python.exe scripts/database/reset_db.py --yes
 ```
 
-#### 4. Phase 3A — Local FastAPI Backend & Local Ollama Integration
+#### 4. Phase 3A & Phase 3B — Local FastAPI Backend, Clinical Intelligence & Local Ollama
 
 ```powershell
 # Start the local FastAPI backend (reads PostgreSQL & Ollama config from .env)
 .venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 
-# Verify health endpoints locally
-#   GET http://127.0.0.1:8000/health
-#   GET http://127.0.0.1:8000/api/v1/health/database
-#   GET http://127.0.0.1:8000/api/v1/health/llm
-#   GET http://127.0.0.1:8000/docs
+# Key verified Phase 3A & Phase 3B endpoints:
+#   GET  http://127.0.0.1:8000/health
+#   GET  http://127.0.0.1:8000/api/v1/health/database
+#   GET  http://127.0.0.1:8000/api/v1/health/llm
+#   GET  http://127.0.0.1:8000/api/v1/patients
+#   GET  http://127.0.0.1:8000/api/v1/patients/{subject_id}/handoff-summary
+#   GET  http://127.0.0.1:8000/api/v1/patients/{subject_id}/labs/trends
+#   GET  http://127.0.0.1:8000/api/v1/patients/{subject_id}/labs/trends/{itemid}
+#   GET  http://127.0.0.1:8000/api/v1/patients/{subject_id}/labs/recent
+#   POST http://127.0.0.1:8000/api/v1/patients/{subject_id}/ask
+#   GET  http://127.0.0.1:8000/docs
 ```
 
-For full backend design, API endpoints, local Ollama model selection (`llama3.2:latest` + `nomic-embed-text:latest`), and privacy controls, see:
+For full backend design, API endpoints, Phase 3B clinical intelligence report, local Ollama model selection (`llama3.2:latest` + `nomic-embed-text:latest`), and privacy controls, see:
 - [`docs/backend-architecture.md`](docs/backend-architecture.md)
 - [`docs/api-documentation.md`](docs/api-documentation.md)
+- [`docs/phase-3b-clinical-intelligence-report.md`](docs/phase-3b-clinical-intelligence-report.md)
 - [`docs/local-llm-setup.md`](docs/local-llm-setup.md)
 - [`docs/security-and-privacy.md`](docs/security-and-privacy.md)
 
@@ -122,8 +129,8 @@ For full backend design, API endpoints, local Ollama model selection (`llama3.2:
 - **Phase 1 — MIMIC-IV Demo 2.2 Data Cleaning & Validation (Completed):** Verified source-to-target schema mapping (22 selected tables, 10 excluded), modular cleaning pipeline (`scripts/data_cleaning/`), Parquet exports under local `data/processed/`, referential integrity verification (43/43 checks), clinical code string preservation, missingness preservation, automated Pytest suite, and [`docs/data-cleaning-report.md`](docs/data-cleaning-report.md).
 - **Phase 2 — PostgreSQL Database Integration (Completed):** Normalized 22-table clinical/dictionary schema + future-ready `clinical_embeddings` table (`backend/db/`), Alembic migrations (`alembic/`), transactional idempotent Parquet ingestion (`scripts/database/`), composite indexes, honest `pgvector` status detection, 10-check Pytest suite (`tests/test_database.py`), and [`docs/database-validation-report.md`](docs/database-validation-report.md).
 - **Phase 3A — Backend Foundation, API Development & Local LLM Integration (Completed):** Modular FastAPI backend (`backend/`), strictly patient-scoped SQL retrieval across all 10 clinical domains, paginated v1 endpoints + unified chronological timeline, local-only Ollama client (`llama3.2:latest`) with structured JSON validation and deterministic fallback, replaceable local embedding interface (`nomic-embed-text:latest`), and automated API/LLM Pytest suite (`tests/test_api_and_llm.py`).
-- **Phase 3B — Expanded Clinical Workflows & Retrieval Hardening (Next):** Doctor handoff brief endpoints, trend aggregation endpoints, and optional `pgvector` / authorized clinical-note integration when available.
-- **Phase 4 — Clinical Frontend Interface & End-to-End Verification:** Next.js 16 + React 19 clinician UI with longitudinal timelines, Recharts visualizations, Jest/Pytest verification, and privacy compliance checks.
+- **Phase 3B — Clinical Intelligence Layer (Completed):** Complete 9-section longitudinal physician handoff summary (`/handoff-summary`), chronological lab trend analysis (`/labs/history`, `/labs/recent`, `/labs/trends`, `/labs/trends/{itemid}`), grounded clinician Q&A over structured evidence (`POST /ask`) with deterministic query routing and `insufficient_evidence` safeguards, traceable `EvidenceItem` provenance, synthetic & live test suite (`tests/test_phase3b_intelligence.py`), and [`docs/phase-3b-clinical-intelligence-report.md`](docs/phase-3b-clinical-intelligence-report.md).
+- **Phase 4 — Clinical Frontend Interface & End-to-End Verification (Next):** Next.js 16 + React 19 clinician UI with longitudinal timelines, Recharts lab trend charts, doctor handoff/Q&A panels, Jest/Pytest verification, and optional authorized clinical-note/`pgvector` integration.
 
 ---
 

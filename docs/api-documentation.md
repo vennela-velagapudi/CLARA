@@ -48,6 +48,60 @@ All patient endpoints validate `subject_id > 0` (`422` on non-integer or `<= 0`;
 | `GET /api/v1/patients/{subject_id}/services` | `limit` (`50`), `offset` (`0`) | Clinical service transitions (`services`) reflecting physician team handoffs |
 | `GET /api/v1/patients/{subject_id}/microbiology` | `limit` (`50`), `offset` (`0`) | Culture specimens, organisms, susceptibilities, and comments (`microbiologyevents`, nullable `hadm_id` preserved) |
 | `GET /api/v1/patients/{subject_id}/summary-preview` | `use_llm` (default `true`) | Phase 3A longitudinal summary foundation using local Ollama with strict Pydantic validation and deterministic fallback |
+| `GET /api/v1/patients/{subject_id}/handoff-summary` | `use_llm` (default `true`) | **Phase 3B:** Complete 9-section longitudinal physician handoff summary distinguishing database facts, LLM summary, derived lab trends, historical medication disclaimers, missingness, and verifiable `EvidenceItem` provenance |
+| `GET /api/v1/patients/{subject_id}/labs/history` | `start_time`, `end_time`, `itemid`, `hadm_id`, `abnormal_only`, `ascending` (`true`), `limit` (`50`), `offset` (`0`) | **Phase 3B:** Date-range filtered, paginated laboratory history strictly scoped to `subject_id` |
+| `GET /api/v1/patients/{subject_id}/labs/recent` | `hadm_id` (optional), `limit` (`50`), `offset` (`0`) | **Phase 3B:** Most recent recorded result per distinct laboratory `itemid` |
+| `GET /api/v1/patients/{subject_id}/labs/trends` | `start_time`, `end_time`, `hadm_id`, `limit` (`50`), `offset` (`0`) | **Phase 3B:** Catalog of laboratory tests observed for this patient with measurement counts and latest values |
+| `GET /api/v1/patients/{subject_id}/labs/trends/{itemid}` | `start_time`, `end_time`, `hadm_id`, `limit` (`100`), `offset` (`0`) | **Phase 3B:** Chronological trend series for one `itemid` with duplicate-timestamp detection, missing-numeric preservation, source-flag vs. derived-range distinction, and unit-safe delta calculation |
+| `POST /api/v1/patients/{subject_id}/ask` | JSON body: `{"question": "...", "hadm_id": null, "use_llm": true}` | **Phase 3B:** Grounded clinician Q&A via deterministic query routing -> patient-scoped parameterized SQL -> local Ollama synthesis (or deterministic fallback / `insufficient_evidence` guard) with verified `EvidenceItem` provenance |
+
+### Example `POST /api/v1/patients/{subject_id}/ask` Request & Response Structure
+
+**Request:**
+```json
+{
+  "question": "What were this patient's previous hospital admissions and diagnoses?",
+  "hadm_id": null,
+  "use_llm": true
+}
+```
+
+**Response structure (fields only — no real patient values shown):**
+```json
+{
+  "subject_id": 10000032,
+  "hadm_id_filter": null,
+  "routed_domains": ["admissions", "diagnoses"],
+  "answer_status": "supported | partially_supported | insufficient_evidence",
+  "generation_mode": "ollama_local | deterministic_fallback | insufficient_evidence_guard",
+  "model_used": "llama3.2:latest",
+  "fallback_reason": null,
+  "answer": "Concise evidence-grounded clinical answer...",
+  "direct_database_facts": ["... [admissions:<hadm_id>]"],
+  "derived_observations": [],
+  "missing_or_unavailable_information": ["..."],
+  "cited_references": ["admissions:<hadm_id>", "diagnoses_icd:..."],
+  "evidence": [
+    {
+      "source_table": "admissions",
+      "source_record_id": "<hadm_id>",
+      "source_reference": "admissions:<hadm_id>",
+      "subject_id": 10000032,
+      "hadm_id": 12345678,
+      "stay_id": null,
+      "event_time": "ISO-8601 timestamp",
+      "description": "Structured database fact summary",
+      "value": null,
+      "unit": null,
+      "evidence_kind": "database_fact"
+    }
+  ],
+  "dataset_limitations": [
+    "Dataset is MIMIC-IV Clinical Database Demo 2.2 (100 patients, 22 structured tables; not full MIMIC-IV).",
+    "No note/ module exists in this dataset: discharge summaries, radiology reports, and clinical notes are unavailable."
+  ]
+}
+```
 
 ---
 
