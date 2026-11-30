@@ -1,0 +1,687 @@
+"""Normalized SQLAlchemy 2.0 ORM schema for CLARA (MIMIC-IV Demo 2.2).
+
+Covers all 22 cleaned clinical and dictionary tables from Phase 1 plus the
+future-ready `clinical_embeddings` vector storage table (23 tables total).
+
+Design principles:
+- Preserves original MIMIC-IV identifiers (`subject_id`, `hadm_id`, `stay_id`, `itemid`).
+- Preserves nullable relationships (`hadm_id` nullable on `labevents`, `emar`,
+  `transfers`, `microbiologyevents`; absent on outpatient `omr`).
+- Preserves clinical codes (`icd_code`, `drg_code`, `ndc`, `gsn`, `formulary_drug_cd`,
+  `emar_id`, `poe_id`) strictly as text (`String` / `Text`) so leading zeros never drop.
+- Avoids duplicating dictionary descriptions in fact tables (joins via FK to
+  `d_icd_diagnoses`, `d_icd_procedures`, `d_labitems`, `d_items`).
+- Adds justified single and composite indexes for patient-scoped longitudinal queries.
+- Keeps `clinical_embeddings` compatible with both pgvector-enabled PostgreSQL
+  (`vector(384)`) and native PostgreSQL installations where pgvector is added later.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    Double,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    MetaData,
+    SmallInteger,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+NAMING_CONVENTION: dict[str, str] = {
+    "ix": "ix_%(table_name)s_%(column_0_N_name)s",
+    "uq": "uq_%(table_name)s_%(column_0_N_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_N_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+
+class Base(DeclarativeBase):
+    """Declarative base with deterministic PostgreSQL constraint naming."""
+
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+# ==============================================================================
+# 1. Patient Demographics
+# ==============================================================================
+
+
+class Patient(Base):
+    __tablename__ = "patients"
+
+    subject_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    gender: Mapped[str] = mapped_column(String(16), nullable=False)
+    anchor_age: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    anchor_year: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    anchor_year_group: Mapped[str] = mapped_column(String(32), nullable=False)
+    dod: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+
+# ==============================================================================
+# 2. Hospital Admissions & Encounter History
+# ==============================================================================
+
+
+class Admission(Base):
+    __tablename__ = "admissions"
+    __table_args__ = (
+        Index("ix_admissions_subject_admittime", "subject_id", "admittime"),
+    )
+
+    hadm_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    admittime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    dischtime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    deathtime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    admission_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    admission_location: Mapped[str] = mapped_column(String(128), nullable=False)
+    discharge_location: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    insurance: Mapped[str] = mapped_column(String(64), nullable=False)
+    language: Mapped[str] = mapped_column(String(64), nullable=False)
+    marital_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    race: Mapped[str] = mapped_column(String(128), nullable=False)
+    edregtime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    edouttime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    hospital_expire_flag: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    is_edouttime_before_edregtime: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+
+
+# ==============================================================================
+# 3. Diagnoses, Diagnosis Dictionary & DRG Codes
+# ==============================================================================
+
+
+class DIcdDiagnosis(Base):
+    __tablename__ = "d_icd_diagnoses"
+
+    icd_code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    icd_version: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    long_title: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class DiagnosisIcd(Base):
+    __tablename__ = "diagnoses_icd"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["icd_code", "icd_version"],
+            ["d_icd_diagnoses.icd_code", "d_icd_diagnoses.icd_version"],
+            name="fk_diagnoses_icd_code_version_d_icd_diagnoses",
+        ),
+        Index("ix_diagnoses_icd_subject_hadm", "subject_id", "hadm_id"),
+        Index("ix_diagnoses_icd_code_ver", "icd_code", "icd_version"),
+    )
+
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), primary_key=True
+    )
+    hadm_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), primary_key=True
+    )
+    seq_num: Mapped[int] = mapped_column(Integer, primary_key=True)
+    icd_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    icd_version: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+
+
+class DrgCode(Base):
+    __tablename__ = "drgcodes"
+    __table_args__ = (
+        Index("ix_drgcodes_subject_hadm", "subject_id", "hadm_id"),
+    )
+
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), primary_key=True
+    )
+    hadm_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), primary_key=True
+    )
+    drg_type: Mapped[str] = mapped_column(String(32), primary_key=True)
+    drg_code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    drg_severity: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    drg_mortality: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+
+
+# ==============================================================================
+# 4. Laboratory Events & Lab Item Dictionary
+# ==============================================================================
+
+
+class DLabItem(Base):
+    __tablename__ = "d_labitems"
+
+    itemid: Mapped[int] = mapped_column(Integer, primary_key=True)
+    label: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fluid: Mapped[str] = mapped_column(String(64), nullable=False)
+    category: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class LabEvent(Base):
+    __tablename__ = "labevents"
+    __table_args__ = (
+        Index("ix_labevents_subject_charttime", "subject_id", "charttime"),
+        Index("ix_labevents_hadm_charttime", "hadm_id", "charttime"),
+        Index("ix_labevents_subject_itemid_charttime", "subject_id", "itemid", "charttime"),
+        Index("ix_labevents_storetime", "storetime"),
+    )
+
+    labevent_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    hadm_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=True
+    )
+    specimen_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    itemid: Mapped[int] = mapped_column(
+        Integer, ForeignKey("d_labitems.itemid"), nullable=False
+    )
+    charttime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    storetime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    valuenum: Mapped[float | None] = mapped_column(Double, nullable=True)
+    valueuom: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ref_range_lower: Mapped[float | None] = mapped_column(Double, nullable=True)
+    ref_range_upper: Mapped[float | None] = mapped_column(Double, nullable=True)
+    flag: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    priority: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    comments: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# ==============================================================================
+# 5, 6, 7. Pharmacy, Prescriptions & eMAR
+# ==============================================================================
+
+
+class Pharmacy(Base):
+    __tablename__ = "pharmacy"
+    __table_args__ = (
+        Index("ix_pharmacy_subject_starttime", "subject_id", "starttime"),
+        Index("ix_pharmacy_hadm_starttime", "hadm_id", "starttime"),
+    )
+
+    pharmacy_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    hadm_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=False
+    )
+    starttime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    stoptime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    medication: Mapped[str | None] = mapped_column(Text, nullable=True)
+    proc_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(64), nullable=False)
+    entertime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    verifiedtime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    route: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    frequency: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    disp_sched: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    infusion_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sliding_scale: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    doses_per_24_hrs: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_interval: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    dispensation: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_stoptime_before_starttime: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+
+
+class Prescription(Base):
+    __tablename__ = "prescriptions"
+    __table_args__ = (
+        Index("ix_prescriptions_subject_starttime", "subject_id", "starttime"),
+        Index("ix_prescriptions_hadm_starttime", "hadm_id", "starttime"),
+        Index("ix_prescriptions_pharmacy_id", "pharmacy_id"),
+    )
+
+    # Deterministic 1-based surrogate key from cleaned Parquet order for provenance & safe reruns.
+    prescription_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    hadm_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=False
+    )
+    pharmacy_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    poe_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    starttime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    stoptime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    drug_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    drug: Mapped[str] = mapped_column(Text, nullable=False)
+    formulary_drug_cd: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    gsn: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ndc: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    prod_strength: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dose_val_rx: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    dose_unit_rx: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    form_val_disp: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    form_unit_disp: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    doses_per_24_hrs: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    route: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_stoptime_before_starttime: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+
+
+class Emar(Base):
+    __tablename__ = "emar"
+    __table_args__ = (
+        Index("ix_emar_subject_charttime", "subject_id", "charttime"),
+        Index("ix_emar_hadm_charttime", "hadm_id", "charttime"),
+        Index("ix_emar_storetime", "storetime"),
+    )
+
+    emar_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    hadm_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=True
+    )
+    emar_seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    pharmacy_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    charttime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    medication: Mapped[str | None] = mapped_column(Text, nullable=True)
+    event_txt: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    scheduletime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    storetime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+# ==============================================================================
+# 8. Procedures & Procedure Dictionary
+# ==============================================================================
+
+
+class DIcdProcedure(Base):
+    __tablename__ = "d_icd_procedures"
+
+    icd_code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    icd_version: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    long_title: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class ProcedureIcd(Base):
+    __tablename__ = "procedures_icd"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["icd_code", "icd_version"],
+            ["d_icd_procedures.icd_code", "d_icd_procedures.icd_version"],
+            name="fk_procedures_icd_code_version_d_icd_procedures",
+        ),
+        Index("ix_procedures_icd_subject_hadm", "subject_id", "hadm_id"),
+        Index("ix_procedures_icd_code_ver", "icd_code", "icd_version"),
+    )
+
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), primary_key=True
+    )
+    hadm_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), primary_key=True
+    )
+    seq_num: Mapped[int] = mapped_column(Integer, primary_key=True)
+    chartdate: Mapped[date] = mapped_column(Date, primary_key=True)
+    icd_code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    icd_version: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+
+
+# ==============================================================================
+# 9, 10, 11, 12, 13. ICU Stays, Item Dictionary & ICU Clinical Events
+# ==============================================================================
+
+
+class IcuStay(Base):
+    __tablename__ = "icustays"
+    __table_args__ = (
+        Index("ix_icustays_subject_intime", "subject_id", "intime"),
+        Index("ix_icustays_hadm_id", "hadm_id"),
+    )
+
+    stay_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    hadm_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=False
+    )
+    first_careunit: Mapped[str] = mapped_column(String(128), nullable=False)
+    last_careunit: Mapped[str] = mapped_column(String(128), nullable=False)
+    intime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    outtime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    los: Mapped[float] = mapped_column(Double, nullable=False)
+
+
+class DItem(Base):
+    __tablename__ = "d_items"
+
+    itemid: Mapped[int] = mapped_column(Integer, primary_key=True)
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    abbreviation: Mapped[str] = mapped_column(String(128), nullable=False)
+    linksto: Mapped[str] = mapped_column(String(64), nullable=False)
+    category: Mapped[str] = mapped_column(String(128), nullable=False)
+    unitname: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    param_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    lownormalvalue: Mapped[float | None] = mapped_column(Double, nullable=True)
+    highnormalvalue: Mapped[float | None] = mapped_column(Double, nullable=True)
+
+
+class IcuChartEvent(Base):
+    __tablename__ = "icu_chartevents"
+    __table_args__ = (
+        Index("ix_icu_chartevents_subject_charttime", "subject_id", "charttime"),
+        Index("ix_icu_chartevents_stay_itemid_charttime", "stay_id", "itemid", "charttime"),
+        Index("ix_icu_chartevents_hadm_id", "hadm_id"),
+    )
+
+    chartevent_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    hadm_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=False
+    )
+    stay_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("icustays.stay_id"), nullable=False
+    )
+    charttime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    storetime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    itemid: Mapped[int] = mapped_column(
+        Integer, ForeignKey("d_items.itemid"), nullable=False
+    )
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    valuenum: Mapped[float | None] = mapped_column(Double, nullable=True)
+    valueuom: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    warning: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+
+
+class IcuInputEvent(Base):
+    __tablename__ = "icu_inputevents"
+    __table_args__ = (
+        Index("ix_icu_inputevents_subject_starttime", "subject_id", "starttime"),
+        Index("ix_icu_inputevents_stay_starttime_endtime", "stay_id", "starttime", "endtime"),
+        Index("ix_icu_inputevents_itemid", "itemid"),
+    )
+
+    inputevent_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    hadm_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=False
+    )
+    stay_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("icustays.stay_id"), nullable=False
+    )
+    starttime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    endtime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    storetime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    itemid: Mapped[int] = mapped_column(
+        Integer, ForeignKey("d_items.itemid"), nullable=False
+    )
+    amount: Mapped[float] = mapped_column(Double, nullable=False)
+    amountuom: Mapped[str] = mapped_column(String(64), nullable=False)
+    rate: Mapped[float | None] = mapped_column(Double, nullable=True)
+    rateuom: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    orderid: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    linkorderid: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    ordercategoryname: Mapped[str] = mapped_column(String(128), nullable=False)
+    ordercategorydescription: Mapped[str] = mapped_column(String(128), nullable=False)
+    patientweight: Mapped[float] = mapped_column(Double, nullable=False)
+    totalamount: Mapped[float | None] = mapped_column(Double, nullable=True)
+    totalamountuom: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    statusdescription: Mapped[str] = mapped_column(String(64), nullable=False)
+    originalamount: Mapped[float] = mapped_column(Double, nullable=False)
+    originalrate: Mapped[float] = mapped_column(Double, nullable=False)
+    is_endtime_before_starttime: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+
+
+class IcuOutputEvent(Base):
+    __tablename__ = "icu_outputevents"
+    __table_args__ = (
+        Index("ix_icu_outputevents_subject_charttime", "subject_id", "charttime"),
+        Index("ix_icu_outputevents_stay_itemid_charttime", "stay_id", "itemid", "charttime"),
+    )
+
+    outputevent_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    hadm_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=False
+    )
+    stay_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("icustays.stay_id"), nullable=False
+    )
+    charttime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    storetime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    itemid: Mapped[int] = mapped_column(
+        Integer, ForeignKey("d_items.itemid"), nullable=False
+    )
+    value: Mapped[float] = mapped_column(Double, nullable=False)
+    valueuom: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class IcuProcedureEvent(Base):
+    __tablename__ = "icu_procedureevents"
+    __table_args__ = (
+        Index("ix_icu_procedureevents_subject_starttime", "subject_id", "starttime"),
+        Index("ix_icu_procedureevents_stay_starttime_endtime", "stay_id", "starttime", "endtime"),
+        Index("ix_icu_procedureevents_itemid", "itemid"),
+    )
+
+    procedureevent_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    hadm_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=False
+    )
+    stay_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("icustays.stay_id"), nullable=False
+    )
+    starttime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    endtime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    storetime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    itemid: Mapped[int] = mapped_column(
+        Integer, ForeignKey("d_items.itemid"), nullable=False
+    )
+    value: Mapped[float] = mapped_column(Double, nullable=False)
+    valueuom: Mapped[str] = mapped_column(String(64), nullable=False)
+    location: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    locationcategory: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    orderid: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    linkorderid: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    ordercategoryname: Mapped[str] = mapped_column(String(128), nullable=False)
+    ordercategorydescription: Mapped[str] = mapped_column(String(128), nullable=False)
+    patientweight: Mapped[float] = mapped_column(Double, nullable=False)
+    statusdescription: Mapped[str] = mapped_column(String(64), nullable=False)
+    originalamount: Mapped[float] = mapped_column(Double, nullable=False)
+    originalrate: Mapped[float] = mapped_column(Double, nullable=False)
+    is_endtime_before_starttime: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+
+
+# ==============================================================================
+# 14. Hospital Transfers
+# ==============================================================================
+
+
+class Transfer(Base):
+    __tablename__ = "transfers"
+    __table_args__ = (
+        Index("ix_transfers_subject_intime", "subject_id", "intime"),
+        Index("ix_transfers_hadm_id", "hadm_id"),
+    )
+
+    transfer_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    hadm_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=True
+    )
+    eventtype: Mapped[str] = mapped_column(String(32), nullable=False)
+    careunit: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    intime: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    outtime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+# ==============================================================================
+# 15. Clinical Services
+# ==============================================================================
+
+
+class Service(Base):
+    __tablename__ = "services"
+    __table_args__ = (
+        Index("ix_services_hadm_transfertime", "hadm_id", "transfertime"),
+    )
+
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), primary_key=True
+    )
+    hadm_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), primary_key=True
+    )
+    transfertime: Mapped[datetime] = mapped_column(DateTime, primary_key=True)
+    prev_service: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    curr_service: Mapped[str] = mapped_column(String(32), primary_key=True)
+
+
+# ==============================================================================
+# 16. Outpatient Medical Records (OMR)
+# ==============================================================================
+
+
+class Omr(Base):
+    __tablename__ = "omr"
+    __table_args__ = (
+        Index("ix_omr_subject_chartdate", "subject_id", "chartdate"),
+    )
+
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), primary_key=True
+    )
+    chartdate: Mapped[date] = mapped_column(Date, primary_key=True)
+    seq_num: Mapped[int] = mapped_column(Integer, primary_key=True)
+    result_name: Mapped[str] = mapped_column(String(128), primary_key=True)
+    result_value: Mapped[str] = mapped_column(String(128), nullable=False)
+
+
+# ==============================================================================
+# 17. Microbiology Events
+# ==============================================================================
+
+
+class MicrobiologyEvent(Base):
+    __tablename__ = "microbiologyevents"
+    __table_args__ = (
+        Index("ix_microbiology_subject_chartdate", "subject_id", "chartdate"),
+        Index("ix_microbiology_hadm_id", "hadm_id"),
+        Index("ix_microbiology_storetime", "storetime"),
+    )
+
+    microevent_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    hadm_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=True
+    )
+    micro_specimen_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    chartdate: Mapped[date] = mapped_column(Date, nullable=False)
+    charttime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    spec_itemid: Mapped[int] = mapped_column(Integer, nullable=False)
+    spec_type_desc: Mapped[str] = mapped_column(String(128), nullable=False)
+    test_seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    storedate: Mapped[date | None] = mapped_column(Date, nullable=True)
+    storetime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    test_itemid: Mapped[int] = mapped_column(Integer, nullable=False)
+    test_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    org_itemid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    org_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    isolate_num: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    ab_itemid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ab_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    dilution_text: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    dilution_comparison: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    dilution_value: Mapped[float | None] = mapped_column(Double, nullable=True)
+    interpretation: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    comments: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# ==============================================================================
+# Future-Ready Vector Storage (pgvector-compatible; 0 rows generated in Phase 2)
+# ==============================================================================
+
+
+class ClinicalEmbedding(Base):
+    """Future semantic retrieval table for authorized unstructured clinical text.
+
+    Notes:
+    - MIMIC-IV Demo 2.2 has NO `note/` module; no embeddings are generated in Phase 2.
+    - When PostgreSQL has `pgvector` installed, Alembic creates `embedding` as
+      native `vector(384)`. When `pgvector` is not yet installed (e.g., default
+      Windows PostgreSQL), Alembic creates `embedding` as `DOUBLE PRECISION[]`
+      so the table remains schema-compatible and cleanly upgradable once `pgvector`
+      is enabled via `CREATE EXTENSION vector`.
+    """
+
+    __tablename__ = "clinical_embeddings"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_table",
+            "source_record_id",
+            "embedding_model",
+            name="uq_clinical_embeddings_source_model",
+        ),
+        Index("ix_clinical_embeddings_subject_id", "subject_id"),
+        Index("ix_clinical_embeddings_hadm_id", "hadm_id"),
+        Index("ix_clinical_embeddings_source", "source_table", "source_record_id"),
+    )
+
+    embedding_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    subject_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=True
+    )
+    hadm_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("admissions.hadm_id"), nullable=True
+    )
+    stay_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("icustays.stay_id"), nullable=True
+    )
+    source_table: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_record_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    content_reference: Mapped[str] = mapped_column(String(256), nullable=False)
+    content_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding_model: Mapped[str] = mapped_column(String(128), nullable=False)
+    embedding_dimension: Mapped[int] = mapped_column(Integer, nullable=False)
+    embedding: Mapped[list[float] | None] = mapped_column(ARRAY(Double), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default="{}"
+    )

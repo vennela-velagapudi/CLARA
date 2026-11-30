@@ -120,4 +120,15 @@ Phase 1 preprocessing and validation have been implemented under [`scripts/data_
   - Missing numeric clinical measurements preserved strictly as `NULL`/`NaN` (verified zero-imputation safeguard across all tables).
   - Real EHR order-cancellation anomalies (`stoptime < starttime` in `prescriptions` and `pharmacy`) retained with explicit boolean quality flags rather than silently discarded.
 - **Outputs:** 22 Snappy-compressed Parquet files under local Git-ignored `data/processed/` (`14.82 MB`), machine-readable summary under local Git-ignored `data/audit/cleaning_summary.json`, and full documentation in [`docs/data-cleaning-report.md`](data-cleaning-report.md).
-- **Next Phase (Phase 2 — Not Yet Started):** PostgreSQL + `pgvector` schema creation, verified loading from `data/processed/`, FastAPI backend, patient-scoped SQL retrieval, and local Ollama synthesis with deterministic fallback.
+
+---
+
+## 5. Phase 2 PostgreSQL Database Integration (Completed)
+
+All 22 cleaned Parquet datasets (`1,091,288` total clinical and dictionary rows) are integrated into a local PostgreSQL 16 database (`clara_db`) via SQLAlchemy 2.0, Alembic migrations (`0001_initial_mimic_iv`), and the reproducible ingestion pipeline under [`scripts/database/`](../scripts/database/):
+
+- **Schema & Migrations:** [`backend/db/models.py`](../backend/db/models.py) and [`alembic/versions/0001_initial_mimic_iv_schema.py`](../alembic/versions/0001_initial_mimic_iv_schema.py) define all 22 clinical/dictionary tables plus the future-ready `clinical_embeddings` table (`23` tables total).
+- **Safe Local Setup & Reset:** Credentials are stored strictly in local Git-ignored `.env` (modeled on [`.env.example`](../.env.example)), PostgreSQL data files stay outside the Git repository, and [`scripts/database/reset_db.py`](../scripts/database/reset_db.py) resets only localhost development instances via Alembic.
+- **`pgvector` & Notes Status:** MIMIC-IV Demo 2.2 has no `note/` module, so zero embeddings are generated in Phase 2. On native Windows PostgreSQL 16 without bundled `pgvector`, `clinical_embeddings` remains schema-compatible via `DOUBLE PRECISION[]` and ready for `CREATE EXTENSION vector` upgrade once `pgvector` is installed (e.g., via Docker `pgvector/pgvector:pg16`, WSL2 `postgresql-16-pgvector`, or Windows `pgvector` binaries).
+- **Validation Report:** Full actual row-count reconciliation, constraint checks, indexes, and `pgvector` inspection results are documented in [`docs/database-validation-report.md`](database-validation-report.md).
+- **Next Phase (Phase 3 — Not Yet Started):** FastAPI backend, patient-scoped structured SQL retrieval services, local Ollama synthesis with source citations, and deterministic fallback.

@@ -1,0 +1,23 @@
+# Optional reproducible local PostgreSQL 16 + pgvector container setup.
+# Credentials MUST be provided via local Git-ignored .env (never hardcoded).
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: clara-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-clara_db}
+      POSTGRES_USER: ${POSTGRES_USER:-clara_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in local .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - clara_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-clara_user} -d ${POSTGRES_DB:-clara_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  clara_pgdata:

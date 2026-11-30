@@ -44,21 +44,55 @@ CLARA currently uses **MIMIC-IV Clinical Database Demo 2.2** (`mimic-iv-clinical
   - Phase 1 reproducible cleaning pipeline: [`scripts/clean_dataset.py`](scripts/clean_dataset.py) and [`scripts/data_cleaning/`](scripts/data_cleaning/)
 - **Documentation:** See [`docs/dataset-documentation.md`](docs/dataset-documentation.md), [`docs/data-cleaning-report.md`](docs/data-cleaning-report.md), and [`data/README.md`](data/README.md).
 
-### Running Phase 0 Audit & Phase 1 Cleaning Locally
+### Running Phase 0 Audit, Phase 1 Cleaning & Phase 2 PostgreSQL Integration Locally
 
+#### 1. Python Virtual Environment
 ```powershell
-# 1. Create local virtual environment and install Phase 1 dependencies
 py -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
+```
 
-# 2. Phase 0: Metadata-only dataset audit (outputs to gitignored data/audit/)
+#### 2. Phase 0 & Phase 1 (Audit + Cleaning)
+```powershell
+# Phase 0: Metadata-only dataset audit (outputs to gitignored data/audit/)
 py scripts/inspect_dataset.py "<PATH_TO_MIMIC_IV_DEMO_2.2>" --output-dir data/audit
 
-# 3. Phase 1: Reproducible cleaning pipeline (outputs Parquet to gitignored data/processed/)
+# Phase 1: Reproducible cleaning pipeline (outputs Parquet to gitignored data/processed/)
 .venv\Scripts\python.exe scripts\clean_dataset.py "<PATH_TO_MIMIC_IV_DEMO_2.2>"
+```
 
-# 4. Run Phase 1 automated validation tests
-.venv\Scripts\python.exe -m pytest tests/test_data_cleaning.py -v
+#### 3. Phase 2 — Local PostgreSQL Setup, Migrations, Ingestion & Validation
+
+**Option A — Native Windows PostgreSQL 16 (via `winget`):**
+```powershell
+winget install --id PostgreSQL.PostgreSQL.16 --exact --source winget
+```
+> *Note on `pgvector`:* Default native Windows PostgreSQL 16 installers do not bundle `pgvector`. CLARA's Alembic migration detects `pgvector` availability automatically: when absent, `clinical_embeddings` uses a compatible `DOUBLE PRECISION[]` placeholder column and remains ready for native `vector(384)` upgrade once `pgvector` is installed (via Windows `pgvector` binaries, WSL2 `postgresql-16-pgvector`, or Docker `pgvector/pgvector:pg16`).
+
+**Option B — Reproducible Docker PostgreSQL 16 + `pgvector` (if Docker is installed):**
+```powershell
+docker compose up -d postgres
+```
+
+**Configure Local Environment Variables (`.env` — never commit):**
+Copy [`.env.example`](.env.example) to `.env` and fill in your local `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `DATABASE_URL`.
+
+**Run Migrations, Parquet Ingestion, Validation & Safe Local Reset:**
+```powershell
+# Apply Alembic migrations and check PostgreSQL / pgvector status
+.venv\Scripts\python.exe scripts/database/init_schema.py
+
+# Load all 22 cleaned Parquet datasets in FK order (transactional & idempotent)
+.venv\Scripts\python.exe scripts/database/ingest_parquet.py
+
+# Run live database validation and generate docs/database-validation-report.md
+.venv\Scripts\python.exe scripts/database/validate_db.py
+
+# Run full Pytest suite (Phase 1 cleaning + Phase 2 database integration)
+.venv\Scripts\python.exe -m pytest tests/ -v
+
+# Safely reset local development schema (localhost only; runs alembic downgrade base -> upgrade head)
+.venv\Scripts\python.exe scripts/database/reset_db.py --yes
 ```
 
 ---
@@ -67,9 +101,9 @@ py scripts/inspect_dataset.py "<PATH_TO_MIMIC_IV_DEMO_2.2>" --output-dir data/au
 
 - **Phase 0 — Repository & Dataset Audit (Completed):** Independent repository setup, permanent rules (`AGENTS.md`), `.gitignore` protections, architecture/dataset documentation, and metadata-only dataset audit (`scripts/inspect_dataset.py`).
 - **Phase 1 — MIMIC-IV Demo 2.2 Data Cleaning & Validation (Completed):** Verified source-to-target schema mapping (22 selected tables, 10 excluded), modular cleaning pipeline (`scripts/data_cleaning/`), Parquet exports under local `data/processed/`, referential integrity verification (43/43 checks), clinical code string preservation, missingness preservation, automated Pytest suite, and [`docs/data-cleaning-report.md`](docs/data-cleaning-report.md).
-- **Phase 2 — Database Ingestion, Backend & Retrieval Engine (Next):** PostgreSQL + `pgvector` schema and ingestion, FastAPI services, patient-scoped SQL retrieval, local Ollama integration with citations, deterministic fallback, and extensibility for future authorized clinical-note embeddings.
-- **Phase 3 — Clinical Frontend Interface:** Next.js 16 + React 19 clinician UI with longitudinal timelines, Recharts trend visualizations, patient-scoped Q&A with source citations, and handoff brief views.
-- **Phase 4 — Verification, Testing & Hardening:** Comprehensive Pytest and Jest suites, grounding/citation audits, fallback reliability tests, and privacy compliance checks.
+- **Phase 2 — PostgreSQL Database Integration (Completed):** Normalized 22-table clinical/dictionary schema + future-ready `clinical_embeddings` table (`backend/db/`), Alembic migrations (`alembic/`), transactional idempotent Parquet ingestion (`scripts/database/`), composite indexes, honest `pgvector` status detection, 10-check Pytest suite (`tests/test_database.py`), and [`docs/database-validation-report.md`](docs/database-validation-report.md).
+- **Phase 3 — Backend Retrieval API & Local AI Synthesis (Next):** FastAPI services, patient-scoped SQL retrieval, local Ollama integration with source citations, deterministic fallback, and extensibility for future authorized clinical-note embeddings.
+- **Phase 4 — Clinical Frontend Interface & End-to-End Verification:** Next.js 16 + React 19 clinician UI with longitudinal timelines, Recharts visualizations, Jest/Pytest verification, and privacy compliance checks.
 
 ---
 
