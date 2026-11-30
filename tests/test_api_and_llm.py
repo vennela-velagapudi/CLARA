@@ -443,3 +443,35 @@ def test_local_embedding_provider_mock_and_optional_api_auth() -> None:
             headers={"Authorization": "Bearer test-local-token-xyz"},
         )
         assert ok_bearer.status_code == 200
+
+
+def test_database_error_handler_exposes_safe_dev_diagnostics_only_in_dev() -> None:
+    from sqlalchemy.exc import OperationalError
+
+    from backend.api.deps import get_db_session_dep
+
+    def broken_session():
+        raise OperationalError("SELECT 1", {}, RuntimeError("connection refused"))
+
+    # Development mode includes safe non-credential dev_detail and hint
+    dev_app = create_app(settings=AppSettings(app_env="development"))
+    dev_app.dependency_overrides[get_db_session_dep] = broken_session
+    with TestClient(dev_app) as dev_client:
+        resp = dev_client.get("/api/v1/patients")
+        assert resp.status_code == 503
+        body = resp.json()
+        assert body["error"] == "database_error"
+        assert "dev_detail" in body and "OperationalError" in body["dev_detail"]
+        assert "hint" in body and "pg_isready" in body["hint"]
+        assert "password" not in body["dev_detail"].lower()
+
+    # Production mode omits dev_detail and hint
+    prod_app = create_app(settings=AppSettings(app_env="production"))
+    prod_app.dependency_overrides[get_db_session_dep] = broken_session
+    with TestClient(prod_app) as prod_client:
+        resp = prod_client.get("/api/v1/patients")
+        assert resp.status_code == 503
+        body = resp.json()
+        assert body["error"] == "database_error"
+        assert "dev_detail" not in body
+        assert "hint" not in body

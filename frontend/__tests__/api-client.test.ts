@@ -73,4 +73,34 @@ describe("CLARA API Client", () => {
       code: "network_error",
     });
   });
+
+  it("surfaces backend dev_detail and hint in development mode on HTTP 503 database errors", async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => ({
+        error: "database_error",
+        detail: "A local database error occurred while serving this request.",
+        dev_detail: "OperationalError: Unable to connect to PostgreSQL at 127.0.0.1:5433/clara_db (user=clara_user).",
+        hint: "Verify the CLARA PostgreSQL cluster is running on 127.0.0.1:5433.",
+      }),
+    }) as unknown as typeof fetch;
+
+    await expect(listPatients()).rejects.toMatchObject({
+      status: 503,
+      code: "database_error",
+      devDetail:
+        "OperationalError: Unable to connect to PostgreSQL at 127.0.0.1:5433/clara_db (user=clara_user).",
+      hint: "Verify the CLARA PostgreSQL cluster is running on 127.0.0.1:5433.",
+    });
+
+    try {
+      await listPatients();
+    } catch (err) {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).message).toContain("127.0.0.1:5433/clara_db");
+      expect((err as ApiError).message).toContain("Verify the CLARA PostgreSQL cluster");
+    }
+  });
 });

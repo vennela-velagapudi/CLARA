@@ -7,6 +7,7 @@ from sqlalchemy import Engine, inspect
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.api.deps import get_db_engine, get_ollama_client
+from backend.db.config import get_db_settings
 from backend.db.session import check_db_connection
 from backend.llm.ollama_client import OllamaClient
 from backend.retrieval.embeddings import inspect_vector_storage_status
@@ -60,14 +61,18 @@ def database_health(
         actual_tables = set(inspect(engine).get_table_names(schema="public"))
         accessible_count = len(EXPECTED_CLINICAL_TABLES & actual_tables)
         vec_status = inspect_vector_storage_status(engine)
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        meta = get_db_settings().safe_connection_summary()
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return DatabaseHealthResponse(
             status="unavailable",
             connected=False,
             clinical_tables_expected=len(EXPECTED_CLINICAL_TABLES),
             clinical_tables_accessible=0,
-            detail="Unable to connect to the local PostgreSQL database.",
+            detail=(
+                f"Unable to connect to local PostgreSQL ({type(exc).__name__}) "
+                f"at {meta['host']}:{meta['port']}/{meta['database']}."
+            ),
         )
 
     is_healthy = accessible_count == len(EXPECTED_CLINICAL_TABLES)

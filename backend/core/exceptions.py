@@ -5,11 +5,43 @@ from __future__ import annotations
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import InterfaceError, OperationalError, ProgrammingError, SQLAlchemyError
 
+from backend.core.config import AppSettings, get_app_settings
 from backend.core.logging import get_logger
+from backend.db.config import get_db_settings
 
 logger = get_logger("exceptions")
+
+
+def _build_safe_db_dev_diagnostics(exc: SQLAlchemyError) -> tuple[str, str]:
+    """Build credential-free, clinical-data-free diagnostics for development mode."""
+    exc_name = type(exc).__name__
+    try:
+        meta = get_db_settings().safe_connection_summary()
+        target = f"{meta['host']}:{meta['port']}/{meta['database']} (user={meta['user']})"
+        host = meta["host"]
+        port = meta["port"]
+    except Exception:
+        target = "configured PostgreSQL target"
+        host = "127.0.0.1"
+        port = 5433
+
+    if isinstance(exc, (OperationalError, InterfaceError)):
+        return (
+            f"{exc_name}: Unable to connect to PostgreSQL at {target}.",
+            f"Verify the CLARA PostgreSQL cluster is running on {host}:{port} "
+            f"(pg_isready -h {host} -p {port}) and matches your local .env configuration.",
+        )
+    if isinstance(exc, ProgrammingError):
+        return (
+            f"{exc_name}: Database schema or query error on {target}.",
+            "Verify Alembic migrations are applied (scripts/database/init_schema.py) and all 22 tables exist.",
+        )
+    return (
+        f"{exc_name} while querying PostgreSQL at {target}.",
+        "Inspect the local FastAPI backend logs and PostgreSQL server status.",
+    )
 
 
 class PatientNotFoundError(Exception):
@@ -28,8 +60,14 @@ class LLMServiceError(Exception):
         super().__init__(message)
 
 
-def register_exception_handlers(app: FastAPI) -> None:
+def register_exception_handlers(
+    app: FastAPI,
+    *,
+    settings: AppSettings | None = None,
+) -> None:
     """Register privacy-safe HTTP exception handlers on the FastAPI app."""
+    cfg = settings or get_app_settings()
+    is_dev = cfg.app_env.strip().lower() in {"development", "dev", "local"}
 
     @app.exception_handler(PatientNotFoundError)
     async def handle_patient_not_found(
@@ -85,13 +123,18 @@ def register_exception_handlers(app: FastAPI) -> None:
         _request: Request,
         exc: SQLAlchemyError,
     ) -> JSONResponse:
-        logger.error("Database operation failed (%s).", type(exc).__name__)
+        dev_detail, hint = _build_safe_db_dev_diagnostics(exc)
+        logger.error("Database operation failed: %s", dev_detail)
+        payload: dict[str, str] = {
+            "error": "database_error",
+            "detail": "A local database error occurred while serving this request.",
+        }
+        if is_dev:
+            payload["dev_detail"] = dev_detail
+            payload["hint"] = hint
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content={
-                "error": "database_error",
-                "detail": "A local database error occurred while serving this request.",
-            },
+            content=payload,
         )
 
     @app.exception_handler(HTTPException)

@@ -17,14 +17,19 @@ def create_db_engine(
     *,
     database_url: str | None = None,
     echo: bool = False,
+    connect_timeout: int = 5,
 ) -> Engine:
     """Create a configured SQLAlchemy 2.0 Engine for PostgreSQL."""
     cfg = settings or get_db_settings()
     url = database_url or cfg.build_database_url()
+    connect_args: dict[str, Any] = {}
+    if url.startswith("postgresql"):
+        connect_args["connect_timeout"] = connect_timeout
     return create_engine(
         url,
         echo=echo,
         pool_pre_ping=True,
+        connect_args=connect_args,
         future=True,
     )
 

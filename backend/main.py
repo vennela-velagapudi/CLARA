@@ -58,7 +58,7 @@ def create_app(
         allow_headers=["Authorization", "Content-Type", "X-API-Key"],
     )
 
-    register_exception_handlers(app)
+    register_exception_handlers(app, settings=cfg)
 
     if settings is not None:
         app.dependency_overrides[get_app_settings] = lambda: cfg

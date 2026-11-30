@@ -27,12 +27,22 @@ import type {
 export class ApiError extends Error {
   public readonly status: number;
   public readonly code: string;
+  public readonly devDetail: string | null;
+  public readonly hint: string | null;
 
-  constructor(message: string, status: number, code = "api_error") {
+  constructor(
+    message: string,
+    status: number,
+    code = "api_error",
+    devDetail: string | null = null,
+    hint: string | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.devDetail = devDetail;
+    this.hint = hint;
   }
 }
 
@@ -89,7 +99,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     const errObj = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
-    const detail =
+    const baseDetail =
       errObj && typeof errObj.detail === "string"
         ? errObj.detail
         : response.status === 404
@@ -99,8 +109,15 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
             : response.status >= 500
               ? "The CLARA backend reported a server error."
               : `Request failed with HTTP ${response.status}.`;
+    const devDetail = errObj && typeof errObj.dev_detail === "string" ? errObj.dev_detail : null;
+    const hint = errObj && typeof errObj.hint === "string" ? errObj.hint : null;
+    const isDev = process.env.NODE_ENV !== "production";
+    const fullMessage =
+      isDev && devDetail
+        ? `${baseDetail} ${devDetail}${hint ? ` ${hint}` : ""}`
+        : baseDetail;
     const code = errObj && typeof errObj.error === "string" ? errObj.error : `http_${response.status}`;
-    throw new ApiError(detail, response.status, code);
+    throw new ApiError(fullMessage, response.status, code, devDetail, hint);
   }
 
   return body as T;
