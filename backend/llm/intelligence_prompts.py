@@ -55,10 +55,24 @@ def build_handoff_user_prompt(evidence_bundle: dict[str, Any]) -> str:
     )
 
 
-def build_qa_user_prompt(question: str, evidence_bundle: dict[str, Any]) -> str:
-    """Serialize clinician question and retrieved patient-scoped evidence bundle."""
+def build_qa_user_prompt(
+    question: str,
+    evidence_bundle: dict[str, Any],
+    *,
+    conversation_history: list[dict[str, Any]] | None = None,
+) -> str:
+    """Serialize clinician question, optional same-patient chat context, and evidence bundle."""
     payload = json.dumps(evidence_bundle, default=str, separators=(",", ":"))
+    history_block = ""
+    if conversation_history:
+        history_json = json.dumps(conversation_history, default=str, separators=(",", ":"))
+        history_block = (
+            "Recent conversation turns for this SAME patient (for follow-up reference only; "
+            "every factual claim MUST still come exclusively from the SQL evidence bundle below):\n"
+            f"{history_json}\n"
+        )
     return (
+        f"{history_block}"
         f"Clinician question: {question}\n"
         "Answer strictly from this patient-scoped PostgreSQL evidence bundle. "
         "If the evidence does not answer the question, return answer_status='insufficient_evidence':\n"

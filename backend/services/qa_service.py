@@ -61,8 +61,17 @@ _DOMAIN_PATTERNS: dict[str, re.Pattern[str]] = {
     "transfers_services": re.compile(r"\b(transfer|transfers|ward|care unit|careunit|service|services|team|department|handoff|handled)\b", re.IGNORECASE),
     "microbiology": re.compile(r"\b(microbiology|culture|cultures|organism|bacteria|infection|susceptibility|sensitivity|blood culture|urine culture)\b", re.IGNORECASE),
     "demographics": re.compile(r"\b(age|gender|sex|demographics|overview|who is|mortality|death|dod|alive)\b", re.IGNORECASE),
-    "full_handoff": re.compile(r"\b(summarize|summary|handoff|handover|new doctor|full history|medical history|longitudinal|overview of)\b", re.IGNORECASE),
+    "missing_data": re.compile(r"\b(missing|unavailable|absent|gaps?|lacking|incomplete|not recorded|not available)\b", re.IGNORECASE),
+    "full_handoff": re.compile(r"\b(summarize|summary|handoff|handover|new doctor|full history|medical history|longitudinal|overview of|timeline)\b", re.IGNORECASE),
 }
+
+_FOLLOWUP_PATTERNS = re.compile(
+    r"\b("
+    r"previous|earlier|prior|that|those|it|them|first|second|third|last|"
+    r"more details?|tell me more|elaborate|what about|how about|and what|any other"
+    r")\b",
+    re.IGNORECASE,
+)
 
 _MAX_ITEMS_PER_DOMAIN = 12
 
@@ -115,6 +124,8 @@ class ClinicianQAService:
         self,
         subject_id: int,
         request: ClinicianQuestionRequest,
+        *,
+        conversation_history: list[dict[str, Any]] | None = None,
     ) -> ClinicianAnswerResponse:
         """Execute end-to-end grounded Q&A for a single validated patient."""
         # 1. Validate patient existence first (raises 404 PatientNotFoundError if absent).
@@ -122,10 +133,31 @@ class ClinicianQAService:
 
         # 2. Deterministic query routing (never lets LLM construct SQL).
         domains, asks_unsupported = route_question(request.question)
+
+        # 2b. Same-patient follow-up context inheritance (never overrides unsupported-note guard).
+        inherited_from_followup = False
+        if not asks_unsupported and conversation_history:
+            prior_domains: list[str] = []
+            for turn in reversed(conversation_history):
+                if turn.get("role") == "assistant" and turn.get("routed_domains"):
+                    prior_domains = [
+                        str(d)
+                        for d in turn["routed_domains"]
+                        if str(d) in _DOMAIN_PATTERNS and str(d) != "full_handoff"
+                    ]
+                    if prior_domains:
+                        break
+            if prior_domains and (not domains or bool(_FOLLOWUP_PATTERNS.search(request.question))):
+                for d in prior_domains:
+                    if d not in domains:
+                        domains.append(d)
+                inherited_from_followup = True
+
         logger.info(
-            "Routed clinician Q&A request (domains=%s, unsupported_flag=%s).",
+            "Routed clinician Q&A request (domains=%s, unsupported_flag=%s, followup_context=%s).",
             ",".join(domains) if domains else "none",
             asks_unsupported,
+            inherited_from_followup,
         )
 
         # 3. If question specifically asks about clinical notes / radiology / allergies and no structured domain matched:
@@ -220,6 +252,49 @@ class ClinicianQAService:
                 f"Demographics: gender={detail.gender}, anchor_age={detail.anchor_age}, "
                 f"anchor_year_group={detail.anchor_year_group}, dod={detail.dod.isoformat() if detail.dod else 'NULL'} [{ref}]"
             )
+
+        if "missing_data" in domains:
+            ref = f"patients:{detail.subject_id}"
+            counts_dict = detail.domain_counts.model_dump()
+            zero_domains = [k for k, v in counts_dict.items() if v == 0]
+            present_domains = {k: v for k, v in counts_dict.items() if v > 0}
+            evidence.append(
+                EvidenceItem(
+                    source_table="patients",
+                    source_record_id=str(detail.subject_id),
+                    source_reference=ref,
+                    subject_id=detail.subject_id,
+                    description=(
+                        f"Record coverage audit: {len(present_domains)} populated structured domains, "
+                        f"{len(zero_domains)} empty domains ({', '.join(zero_domains) if zero_domains else 'none'}), "
+                        "notes_module_available=False"
+                    ),
+                )
+            )
+            evidence_bundle["record_coverage_and_missing_data"] = {
+                "subject_id": detail.subject_id,
+                "notes_module_available": False,
+                "dod_recorded": detail.dod is not None,
+                "zero_record_domains": zero_domains,
+                "populated_domains": present_domains,
+                "missing_data_notices": detail.missing_data_notices,
+                "dataset_limitations": list(DATASET_LIMITATIONS),
+                "source_reference": ref,
+            }
+            direct_facts.append(
+                f"Dataset scope: MIMIC-IV Demo 2.2 has no clinical note/ module (no discharge summaries, radiology reports, or progress notes) [{ref}]"
+            )
+            if zero_domains:
+                direct_facts.append(
+                    f"Empty structured tables for patient {detail.subject_id}: {', '.join(zero_domains)} (0 rows) [{ref}]"
+                )
+            else:
+                direct_facts.append(
+                    f"All 14 tracked structured clinical tables contain at least one row for patient {detail.subject_id} [{ref}]"
+                )
+            for notice in detail.missing_data_notices:
+                if notice not in missing_notes:
+                    missing_notes.append(notice)
 
         if "admissions" in domains:
             adms = self.repo.get_admissions(subject_id, limit=_MAX_ITEMS_PER_DOMAIN, offset=0).items
@@ -597,7 +672,11 @@ class ClinicianQAService:
             )
 
         # 6. Local Ollama synthesis with strict Pydantic schema + reference validation.
-        user_prompt = build_qa_user_prompt(request.question, evidence_bundle)
+        user_prompt = build_qa_user_prompt(
+            request.question,
+            evidence_bundle,
+            conversation_history=conversation_history,
+        )
         try:
             llm_payload = self.ollama.generate_structured(
                 system_prompt=QA_SYSTEM_PROMPT,

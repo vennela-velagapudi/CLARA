@@ -1,7 +1,12 @@
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { PatientProfileView } from "@/components/patients/PatientProfileView";
-import { ApiError, getPatientAdmissions, getPatientDetail } from "@/lib/api/client";
+import {
+  ApiError,
+  getPatientAdmissions,
+  getPatientChatHistory,
+  getPatientDetail,
+} from "@/lib/api/client";
 
 jest.mock("@/lib/api/client", () => {
   const actual = jest.requireActual("@/lib/api/client");
@@ -9,15 +14,26 @@ jest.mock("@/lib/api/client", () => {
     ...actual,
     getPatientDetail: jest.fn(),
     getPatientAdmissions: jest.fn(),
+    getPatientChatHistory: jest.fn(),
   };
 });
 
 const mockedDetail = getPatientDetail as jest.MockedFunction<typeof getPatientDetail>;
 const mockedAdmissions = getPatientAdmissions as jest.MockedFunction<typeof getPatientAdmissions>;
+const mockedChatHistory = getPatientChatHistory as jest.MockedFunction<typeof getPatientChatHistory>;
 
 describe("PatientProfileView", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockedChatHistory.mockResolvedValue({
+      session_id: 1,
+      subject_id: 50002,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+      message_count: 0,
+      messages: [],
+      dataset_limitations: [],
+    });
   });
 
   it("shows loading skeleton initially and renders structured patient domains and admissions", async () => {
@@ -79,7 +95,7 @@ describe("PatientProfileView", () => {
 
     expect(screen.getByRole("status", { name: /Loading clinical data/i })).toBeInTheDocument();
 
-    expect(await screen.findByText(/Patient #50002/i)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /Patient #50002/i })).toBeInTheDocument();
     expect(screen.getByText(/Structured Domain Coverage \(PostgreSQL\)/i)).toBeInTheDocument();
     expect(screen.getByText("90001")).toBeInTheDocument();
     expect(screen.getByText("EW EMER.")).toBeInTheDocument();
@@ -87,6 +103,7 @@ describe("PatientProfileView", () => {
     expect(
       screen.getByText(/No MIMIC-IV note\/ module is available in this demo dataset/i),
     ).toBeInTheDocument();
+    expect(screen.getByText("Ask CLARA about this Patient")).toBeInTheDocument();
   });
 
   it("displays an error state when patient detail returns 404", async () => {

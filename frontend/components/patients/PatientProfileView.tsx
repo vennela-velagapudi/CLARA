@@ -25,6 +25,7 @@ import {
   PageHeader,
   StatCard,
 } from "@/components/ui/Primitives";
+import { PatientChatbotSection } from "@/components/clinical/PatientChatbotSection";
 import { formatDateOnly, formatDateTime } from "@/lib/utils/format";
 
 export function PatientProfileView({ subjectId }: { subjectId: number }) {
@@ -318,6 +319,9 @@ export function PatientProfileView({ subjectId }: { subjectId: number }) {
           </div>
         )}
       </Card>
+
+      {/* Dedicated Patient-Specific Chatbot (Phase 3D) */}
+      <PatientChatbotSection key={detail.subject_id} subjectId={detail.subject_id} />
     </div>
   );
 }

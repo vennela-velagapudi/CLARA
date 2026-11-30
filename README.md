@@ -110,15 +110,19 @@ Copy [`.env.example`](.env.example) to `.env` and fill in your local `POSTGRES_H
 #   GET  http://127.0.0.1:8000/api/v1/patients/{subject_id}/labs/trends
 #   GET  http://127.0.0.1:8000/api/v1/patients/{subject_id}/labs/trends/{itemid}
 #   GET  http://127.0.0.1:8000/api/v1/patients/{subject_id}/labs/recent
-#   POST http://127.0.0.1:8000/api/v1/patients/{subject_id}/ask
-#   GET  http://127.0.0.1:8000/docs
+#   POST   http://127.0.0.1:8000/api/v1/patients/{subject_id}/ask
+#   GET    http://127.0.0.1:8000/api/v1/patients/{subject_id}/chat/history
+#   POST   http://127.0.0.1:8000/api/v1/patients/{subject_id}/chat
+#   DELETE http://127.0.0.1:8000/api/v1/patients/{subject_id}/chat/history
+#   GET    http://127.0.0.1:8000/docs
 ```
 
-For full backend design, API endpoints, Phase 3B clinical intelligence report, local Ollama model selection (`llama3.2:latest` + `nomic-embed-text:latest`), and privacy controls, see:
+For full backend design, API endpoints, Phase 3B clinical intelligence report, Phase 3C frontend report, Phase 3D patient chatbot report, local Ollama model selection (`llama3.2:latest` + `nomic-embed-text:latest`), and privacy controls, see:
 - [`docs/backend-architecture.md`](docs/backend-architecture.md)
 - [`docs/api-documentation.md`](docs/api-documentation.md)
 - [`docs/phase-3b-clinical-intelligence-report.md`](docs/phase-3b-clinical-intelligence-report.md)
 - [`docs/phase-3c-frontend-report.md`](docs/phase-3c-frontend-report.md)
+- [`docs/phase-3d-patient-chatbot-report.md`](docs/phase-3d-patient-chatbot-report.md)
 - [`docs/local-llm-setup.md`](docs/local-llm-setup.md)
 - [`docs/security-and-privacy.md`](docs/security-and-privacy.md)
 
@@ -153,6 +157,7 @@ npm --prefix frontend run build
 - **Phase 3A — Backend Foundation, API Development & Local LLM Integration (Completed):** Modular FastAPI backend (`backend/`), strictly patient-scoped SQL retrieval across all 10 clinical domains, paginated v1 endpoints + unified chronological timeline, local-only Ollama client (`llama3.2:latest`) with structured JSON validation and deterministic fallback, replaceable local embedding interface (`nomic-embed-text:latest`), and automated API/LLM Pytest suite (`tests/test_api_and_llm.py`).
 - **Phase 3B — Clinical Intelligence Layer (Completed):** Complete 9-section longitudinal physician handoff summary (`/handoff-summary`), chronological lab trend analysis (`/labs/history`, `/labs/recent`, `/labs/trends`, `/labs/trends/{itemid}`), grounded clinician Q&A over structured evidence (`POST /ask`) with deterministic query routing and `insufficient_evidence` safeguards, traceable `EvidenceItem` provenance, synthetic & live test suite (`tests/test_phase3b_intelligence.py`), and [`docs/phase-3b-clinical-intelligence-report.md`](docs/phase-3b-clinical-intelligence-report.md).
 - **Phase 3C — Doctor-Facing Frontend Development (Completed):** Responsive Next.js 16 + React 19 + TypeScript + Tailwind CSS v4 clinical web application under [`frontend/`](frontend/) featuring Dashboard, Patient Directory, Patient Profile, Clinical Timeline, Recharts Laboratory Trends (with mixed-unit and missing-numeric guards), Longitudinal Handoff Summary, Clinician Q&A Assistant with expandable DB evidence provenance, Jest test suite (`frontend/__tests__/`), and [`docs/phase-3c-frontend-report.md`](docs/phase-3c-frontend-report.md).
+- **Phase 3D — Patient-Specific Persistent Chatbot (Completed):** Dedicated **"Ask CLARA about this Patient"** chatbot embedded inside every patient's summary/profile page (`/patients/[subject_id]`), backed by independent per-patient PostgreSQL sessions (`patient_chat_sessions` & `patient_chat_messages`, Alembic migration `0002_patient_chat_tables` with composite `(session_id, subject_id)` FK isolation), conversation-aware follow-up context scoped strictly to the active patient, `/api/v1/patients/{subject_id}/chat*` endpoints, automated isolation tests (`tests/test_phase3d_patient_chat.py`, `frontend/__tests__/patient-chatbot.test.tsx`), and [`docs/phase-3d-patient-chatbot-report.md`](docs/phase-3d-patient-chatbot-report.md).
 - **Phase 4 — Future Hardening & Optional Extensions (Planned):** Production clinician authentication/RBAC, automated end-to-end browser verification, and optional authorized MIMIC-IV clinical-note/`pgvector` RAG integration when full dataset access is provisioned.
 
 ---

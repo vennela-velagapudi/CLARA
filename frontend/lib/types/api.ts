@@ -356,3 +356,59 @@ export interface ClinicianAnswerResponse {
   evidence: EvidenceItem[];
   dataset_limitations: string[];
 }
+
+// --- Phase 3D Patient-Specific Persistent Chatbot ---
+
+export interface PatientChatMessageRequest {
+  message: string;
+  hadm_id?: number | null;
+  use_llm?: boolean;
+}
+
+export interface PatientChatMessageItem {
+  message_id: number;
+  session_id: number;
+  subject_id: number;
+  role: "user" | "assistant";
+  content: string;
+  answer_status: "supported" | "partially_supported" | "insufficient_evidence" | null;
+  generation_mode:
+    | "ollama_local"
+    | "deterministic_fallback"
+    | "insufficient_evidence_guard"
+    | null;
+  model_used: string | null;
+  fallback_reason: string | null;
+  routed_domains: string[];
+  direct_database_facts: string[];
+  derived_observations: string[];
+  missing_or_unavailable_information: string[];
+  cited_references: string[];
+  evidence: EvidenceItem[];
+  created_at: string;
+}
+
+export interface PatientChatHistoryResponse {
+  session_id: number;
+  subject_id: number;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+  messages: PatientChatMessageItem[];
+  dataset_limitations: string[];
+}
+
+export interface PatientChatTurnResponse {
+  session_id: number;
+  subject_id: number;
+  user_message: PatientChatMessageItem;
+  assistant_message: PatientChatMessageItem;
+  dataset_limitations: string[];
+}
+
+export interface PatientChatClearResponse {
+  session_id: number;
+  subject_id: number;
+  cleared_messages_count: number;
+  status: "cleared";
+}

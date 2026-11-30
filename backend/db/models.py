@@ -22,6 +22,7 @@ from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     Date,
@@ -684,4 +685,97 @@ class ClinicalEmbedding(Base):
     )
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default="{}"
+    )
+
+
+# ==============================================================================
+# Phase 3D — Patient-Specific Persistent Chatbot Sessions & Messages
+# ==============================================================================
+
+
+class PatientChatSession(Base):
+    """Dedicated per-patient persistent chatbot session strictly scoped to one subject_id."""
+
+    __tablename__ = "patient_chat_sessions"
+    __table_args__ = (
+        UniqueConstraint("subject_id", name="uq_patient_chat_sessions_subject_id"),
+        UniqueConstraint(
+            "session_id",
+            "subject_id",
+            name="uq_patient_chat_sessions_session_subject",
+        ),
+        Index("ix_patient_chat_sessions_subject_id", "subject_id"),
+    )
+
+    session_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class PatientChatMessage(Base):
+    """Individual user or assistant message locked to (session_id, subject_id) via composite FK."""
+
+    __tablename__ = "patient_chat_messages"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["session_id", "subject_id"],
+            ["patient_chat_sessions.session_id", "patient_chat_sessions.subject_id"],
+            ondelete="CASCADE",
+            name="fk_patient_chat_messages_session_subject",
+        ),
+        Index("ix_patient_chat_messages_subject_created", "subject_id", "created_at", "message_id"),
+        Index("ix_patient_chat_messages_session_created", "session_id", "created_at", "message_id"),
+    )
+
+    message_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    session_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), nullable=False
+    )
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    answer_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    generation_mode: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    model_used: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    fallback_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    routed_domains_json: Mapped[list[str]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False, default=list
+    )
+    direct_facts_json: Mapped[list[str]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False, default=list
+    )
+    derived_observations_json: Mapped[list[str]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False, default=list
+    )
+    missing_info_json: Mapped[list[str]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False, default=list
+    )
+    cited_references_json: Mapped[list[str]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False, default=list
+    )
+    evidence_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False, default=list
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )

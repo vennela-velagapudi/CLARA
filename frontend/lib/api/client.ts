@@ -18,6 +18,10 @@ import type {
   LabTestTrendResponse,
   MedicationItem,
   PaginatedResponse,
+  PatientChatClearResponse,
+  PatientChatHistoryResponse,
+  PatientChatMessageRequest,
+  PatientChatTurnResponse,
   PatientDetailResponse,
   PatientSummaryItem,
   ProcedureItem,
@@ -318,5 +322,27 @@ export function askPatientQuestion(
   return requestJson<ClinicianAnswerResponse>(`/api/v1/patients/${subjectId}/ask`, {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+// --- Phase 3D Patient-Specific Persistent Chatbot ---
+
+export function getPatientChatHistory(subjectId: number): Promise<PatientChatHistoryResponse> {
+  return requestJson<PatientChatHistoryResponse>(`/api/v1/patients/${subjectId}/chat/history`);
+}
+
+export function sendPatientChatMessage(
+  subjectId: number,
+  payload: PatientChatMessageRequest,
+): Promise<PatientChatTurnResponse> {
+  return requestJson<PatientChatTurnResponse>(`/api/v1/patients/${subjectId}/chat`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function clearPatientChatHistory(subjectId: number): Promise<PatientChatClearResponse> {
+  return requestJson<PatientChatClearResponse>(`/api/v1/patients/${subjectId}/chat/history`, {
+    method: "DELETE",
   });
 }
