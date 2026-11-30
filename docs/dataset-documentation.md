@@ -1,0 +1,114 @@
+# CLARA — Dataset Documentation (Phase 0)
+
+## 1. Dataset Overview & Governance
+
+- **Primary Dataset:** MIMIC-IV (Medical Information Mart for Intensive Care IV), downloaded separately to a local directory outside this Git repository.
+- **Storage Policy:** Raw dataset files MUST remain outside the repository (never copied into `data/` or committed to Git).
+- **Privacy & DUA Compliance:**
+  - All work with MIMIC-IV must comply with the applicable PhysioNet / MIMIC Data-Use Agreement (DUA) and license terms.
+  - Raw patient-level records, clinical values, and free-text notes must never be transmitted to external AI APIs (unless explicitly verified as permitted), exposed to coding agents, or printed in logs/reports.
+- **No-Assumptions Policy:** Table names, directory structures, column headers, and data types vary across MIMIC-IV releases (e.g., MIMIC-IV Demo 2.2 vs. full MIMIC-IV 2.2/3.x vs. MIMIC-IV-Note). CLARA never assumes Kaggle table or column names prior to running the local metadata-only audit.
+
+---
+
+## 2. Metadata-Only Audit Workflow
+
+Phase 0 provides [`scripts/inspect_dataset.py`](../scripts/inspect_dataset.py) to inspect any external local MIMIC-IV directory without exposing patient-level records.
+
+### Command
+
+```powershell
+python scripts/inspect_dataset.py "<EXTERNAL_DATASET_DIR>" --output-dir data/audit
+```
+
+### What the Script Inspects (Metadata Only)
+- Available files and relative directory layout
+- File extensions (including compound extensions such as `.csv.gz`)
+- File sizes (bytes and human-readable units)
+- CSV / CSV.GZ column headers
+- Inferred column data types (`integer`, `float`, `boolean`, `datetime`, `string`, `empty`)
+- Exact row counts
+- Per-column missing-value counts and percentages
+- Exact duplicate-row counts (with a configurable row/memory safety limit for very large tables)
+- Presence of key relational identifier **column names** (`subject_id`, `hadm_id`, `stay_id`) without reading or outputting any identifier values
+
+### Outputs
+- `data/audit/dataset_inventory.json` (gitignored, machine-readable metadata inventory)
+- `data/audit/dataset_inventory.md` (gitignored, human-readable metadata summary)
+
+---
+
+## 3. Audited Dataset Metadata Summary
+
+> *Metadata-only summary derived from running `scripts/inspect_dataset.py` against the local external directory `mimic-iv-clinical-database-demo-2.2`. Contains zero patient records, zero clinical values, and zero free-text notes. Full per-column inventory is stored locally (gitignored) in `data/audit/dataset_inventory.json` and `data/audit/dataset_inventory.md`.*
+
+### 3.1 High-Level Inventory
+
+| Metric | Observed Value |
+| :--- | :--- |
+| **Dataset Directory Name** | `mimic-iv-clinical-database-demo-2.2` |
+| **Total Files** | 35 (32 `.csv`, 3 `.txt`) |
+| **Total Size** | 128.49 MB (134,734,986 bytes) |
+| **Total Tabular Rows** | 1,398,600 |
+| **Exact Duplicate Rows** | 0 across all 32 CSV tables |
+| **Modules Present** | `hosp/` (22 tables), `icu/` (9 tables), root `demo_subject_id.csv` (1 table), plus `LICENSE.txt`, `README.txt`, `SHA256SUMS.txt` |
+| **Dedicated Clinical Notes Module (`note/`)** | **Not present** in this release |
+
+### 3.2 Audited Tables Overview
+
+| Module | Table | Size | Rows | Columns | Key Columns Present |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| root | `demo_subject_id.csv` | 911 B | 100 | 1 | `subject_id` |
+| `hosp` | `patients.csv` | 3.49 KB | 100 | 6 | `subject_id` |
+| `hosp` | `admissions.csv` | 46.26 KB | 275 | 16 | `subject_id`, `hadm_id` |
+| `hosp` | `transfers.csv` | 99.60 KB | 1,190 | 7 | `subject_id`, `hadm_id`, `transfer_id` |
+| `hosp` | `services.csv` | 13.87 KB | 319 | 5 | `subject_id`, `hadm_id` |
+| `hosp` | `diagnoses_icd.csv` | 125.63 KB | 4,506 | 5 | `subject_id`, `hadm_id` |
+| `hosp` | `procedures_icd.csv` | 28.15 KB | 722 | 6 | `subject_id`, `hadm_id` |
+| `hosp` | `drgcodes.csv` | 31.90 KB | 454 | 7 | `subject_id`, `hadm_id` |
+| `hosp` | `hcpcsevents.csv` | 3.80 KB | 61 | 6 | `subject_id`, `hadm_id` |
+| `hosp` | `labevents.csv` | 11.70 MB | 107,727 | 16 | `subject_id`, `hadm_id` |
+| `hosp` | `microbiologyevents.csv` | 638.84 KB | 2,899 | 25 | `subject_id`, `hadm_id` |
+| `hosp` | `omr.csv` | 119.55 KB | 2,964 | 5 | `subject_id` |
+| `hosp` | `prescriptions.csv` | 2.98 MB | 18,087 | 21 | `subject_id`, `hadm_id` |
+| `hosp` | `pharmacy.csv` | 3.24 MB | 15,306 | 27 | `subject_id`, `hadm_id` |
+| `hosp` | `emar.csv` | 4.99 MB | 35,835 | 12 | `subject_id`, `hadm_id` |
+| `hosp` | `emar_detail.csv` | 6.90 MB | 72,018 | 33 | `subject_id` |
+| `hosp` | `poe.csv` | 4.24 MB | 45,154 | 12 | `subject_id`, `hadm_id` |
+| `hosp` | `poe_detail.csv` | 230.46 KB | 3,795 | 5 | `subject_id` |
+| `hosp` | `provider.csv` | 276.92 KB | 40,508 | 1 | — |
+| `hosp` | `d_icd_diagnoses.csv` | 8.44 MB | 109,775 | 3 | — |
+| `hosp` | `d_icd_procedures.csv` | 7.00 MB | 85,257 | 3 | — |
+| `hosp` | `d_hcpcs.csv` | 3.18 MB | 89,200 | 4 | — |
+| `hosp` | `d_labitems.csv` | 62.07 KB | 1,622 | 4 | — |
+| `icu` | `icustays.csv` | 21.77 KB | 140 | 8 | `subject_id`, `hadm_id`, `stay_id` |
+| `icu` | `chartevents.csv` | 61.70 MB | 668,862 | 11 | `subject_id`, `hadm_id`, `stay_id`, `caregiver_id` |
+| `icu` | `datetimeevents.csv` | 1.59 MB | 15,280 | 10 | `subject_id`, `hadm_id`, `stay_id`, `caregiver_id` |
+| `icu` | `inputevents.csv` | 5.10 MB | 20,404 | 26 | `subject_id`, `hadm_id`, `stay_id`, `caregiver_id` |
+| `icu` | `ingredientevents.csv` | 4.28 MB | 25,728 | 17 | `subject_id`, `hadm_id`, `stay_id`, `caregiver_id` |
+| `icu` | `outputevents.csv` | 789.02 KB | 9,362 | 9 | `subject_id`, `hadm_id`, `stay_id`, `caregiver_id` |
+| `icu` | `procedureevents.csv` | 267.49 KB | 1,468 | 22 | `subject_id`, `hadm_id`, `stay_id`, `caregiver_id` |
+| `icu` | `d_items.csv` | 359.99 KB | 4,014 | 9 | — |
+| `icu` | `caregiver.csv` | 89.02 KB | 15,468 | 1 | `caregiver_id` |
+
+### 3.3 Key Structural Findings for Phase 1 Planning
+
+1. **Uncompressed CSV format:** This local Kaggle copy contains uncompressed `.csv` files rather than `.csv.gz` archives. Phase 1 loaders should support both `.csv` and `.csv.gz`.
+2. **Nullable `hadm_id` in outpatient/ED-adjacent `hosp` tables:** `hadm_id` is absent in 26.38% of `hosp/labevents.csv` (28,420 rows), 33.49% of `hosp/microbiologyevents.csv` (971 rows), 2.81% of `hosp/emar.csv` (1,006 rows), and 4.54% of `hosp/transfers.csv` (54 rows). Phase 1 foreign-key design must allow nullable `hadm_id` on these tables so non-inpatient longitudinal records are preserved.
+3. **ICU relational completeness:** All 7 clinical event/stay tables under `icu/` have 0% missingness on `subject_id`, `hadm_id`, and `stay_id`.
+4. **Column naming & identifier typing nuances:**
+   - `icu/procedureevents.csv` uses uppercase `ORIGINALAMOUNT` and `ORIGINALRATE`, whereas `icu/inputevents.csv` and `icu/ingredientevents.csv` use lowercase `originalamount` and `originalrate`.
+   - Code columns such as `hosp/drgcodes.csv:drg_code` and `hosp/prescriptions.csv:ndc` should be stored as text identifiers in PostgreSQL rather than floating-point numbers to preserve formatting.
+5. **100%-missing columns in the demo cohort:** `hosp/microbiologyevents.csv:quantity`, `hosp/pharmacy.csv:expirationdate`, and `hosp/pharmacy.csv:fill_quantity` are completely empty in this cohort and must remain explicitly nullable rather than imputed.
+6. **Unstructured clinical text availability:** No `note/` module (e.g., discharge summaries or radiology reports) is included in `mimic-iv-clinical-database-demo-2.2`. Available short text/comment fields include `hosp/labevents.csv:comments` (18,454 non-null) and `hosp/microbiologyevents.csv:comments` (2,088 non-null), alongside coded clinical descriptions. Phase 2 hybrid retrieval should prioritize SQL for structured records and support `pgvector` embeddings for available clinical comment/text fields as well as optional future `MIMIC-IV-Note` ingestion.
+
+---
+
+## 4. Phase 1 Prerequisites (Not Started in Phase 0)
+
+Before beginning preprocessing or PostgreSQL ingestion in Phase 1:
+1. Review the generated local metadata inventory (`data/audit/dataset_inventory.md` and `.json`).
+2. Confirm exact available modules (e.g., `hosp`, `icu`, and whether `note`/unstructured text tables exist in the downloaded edition).
+3. Verify `subject_id` and `hadm_id` column presence and referential integrity across all tables to be ingested.
+4. Define explicit missing-value handling rules so missing clinical data is preserved rather than fabricated.
+5. Design and test the PostgreSQL + `pgvector` schema and Python validation scripts.
