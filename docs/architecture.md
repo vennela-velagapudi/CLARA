@@ -63,12 +63,14 @@ This document defines the target architecture and engineering constraints establ
 
 ## 3. Component Breakdown
 
-### 3.1 Frontend
-- **Framework:** Next.js 16 with React 19 and TypeScript.
-- **Styling & Icons:** Tailwind CSS v4 and Lucide React.
-- **Visualization:** Recharts for longitudinal lab/vital trends and admission timelines.
-- **Testing:** Jest.
-- **Design Principle:** Display provenance/source citations alongside every AI-assisted summary and clearly indicate when clinical fields are missing or when the system is operating in deterministic fallback mode.
+### 3.1 Frontend (Implemented in Phase 3C — `frontend/`)
+- **Framework:** Next.js 16 (App Router) with React 19 and strict TypeScript.
+- **Styling & Icons:** Tailwind CSS v4 (clinical light-neutral palette with muted teal accents) and Lucide React.
+- **Visualization:** Recharts for chronological lab trend charts with explicit mixed-unit chart suppression, non-numeric missing-value guards, and source reference-range lines only when consistent bounds exist.
+- **Pages & Routing:** Dashboard (`/`, `/dashboard`), Patient Directory (`/patients`), Patient Profile (`/patients/[subject_id]`), Clinical Timeline (`/patients/[subject_id]/timeline`), Laboratory Trends (`/patients/[subject_id]/labs`), Longitudinal Handoff Summary (`/patients/[subject_id]/handoff`), and Clinical Assistant Q&A (`/patients/[subject_id]/assistant`).
+- **Centralized Typed API Client (`frontend/lib/api/client.ts` & `frontend/lib/types/api.ts`):** Connects exclusively to the local FastAPI backend (`NEXT_PUBLIC_API_BASE_URL`, defaulting to `http://127.0.0.1:8000`) with explicit `ApiError` handling and zero direct database or external LLM calls.
+- **Testing:** Jest + React Testing Library (`frontend/__tests__/`, 7 suites / 20 tests).
+- **Design Principle:** Display expandable traceable `EvidenceItem` provenance alongside every AI-assisted summary and Q&A response, clearly separate direct database facts from derived observations and LLM synthesis, disclose historical-medication and MIMIC-IV Demo 2.2 limitations, and surface `deterministic_fallback` and `insufficient_evidence` states transparently.
 
 ### 3.2 Backend & API
 - **Framework:** FastAPI with Pydantic request/response schemas and SQLAlchemy ORM/Core.

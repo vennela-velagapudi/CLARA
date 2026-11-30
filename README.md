@@ -118,8 +118,30 @@ For full backend design, API endpoints, Phase 3B clinical intelligence report, l
 - [`docs/backend-architecture.md`](docs/backend-architecture.md)
 - [`docs/api-documentation.md`](docs/api-documentation.md)
 - [`docs/phase-3b-clinical-intelligence-report.md`](docs/phase-3b-clinical-intelligence-report.md)
+- [`docs/phase-3c-frontend-report.md`](docs/phase-3c-frontend-report.md)
 - [`docs/local-llm-setup.md`](docs/local-llm-setup.md)
 - [`docs/security-and-privacy.md`](docs/security-and-privacy.md)
+
+#### 5. Phase 3C — Local Doctor-Facing Frontend (Next.js 16 + React 19)
+
+Start the backend in Terminal 1 (`http://127.0.0.1:8000`) and the frontend in Terminal 2 (`http://127.0.0.1:3000`):
+
+```powershell
+# Install frontend dependencies (first time only)
+npm --prefix frontend install
+
+# Optional: configure custom backend URL (defaults to http://127.0.0.1:8000)
+# Copy frontend/.env.example to frontend/.env.local (never commit .env.local)
+
+# Start local Next.js development server
+npm --prefix frontend run dev
+
+# Frontend verification commands
+npm --prefix frontend run typecheck
+npm --prefix frontend run lint
+npm --prefix frontend run test:ci
+npm --prefix frontend run build
+```
 
 ---
 
@@ -130,7 +152,8 @@ For full backend design, API endpoints, Phase 3B clinical intelligence report, l
 - **Phase 2 — PostgreSQL Database Integration (Completed):** Normalized 22-table clinical/dictionary schema + future-ready `clinical_embeddings` table (`backend/db/`), Alembic migrations (`alembic/`), transactional idempotent Parquet ingestion (`scripts/database/`), composite indexes, honest `pgvector` status detection, 10-check Pytest suite (`tests/test_database.py`), and [`docs/database-validation-report.md`](docs/database-validation-report.md).
 - **Phase 3A — Backend Foundation, API Development & Local LLM Integration (Completed):** Modular FastAPI backend (`backend/`), strictly patient-scoped SQL retrieval across all 10 clinical domains, paginated v1 endpoints + unified chronological timeline, local-only Ollama client (`llama3.2:latest`) with structured JSON validation and deterministic fallback, replaceable local embedding interface (`nomic-embed-text:latest`), and automated API/LLM Pytest suite (`tests/test_api_and_llm.py`).
 - **Phase 3B — Clinical Intelligence Layer (Completed):** Complete 9-section longitudinal physician handoff summary (`/handoff-summary`), chronological lab trend analysis (`/labs/history`, `/labs/recent`, `/labs/trends`, `/labs/trends/{itemid}`), grounded clinician Q&A over structured evidence (`POST /ask`) with deterministic query routing and `insufficient_evidence` safeguards, traceable `EvidenceItem` provenance, synthetic & live test suite (`tests/test_phase3b_intelligence.py`), and [`docs/phase-3b-clinical-intelligence-report.md`](docs/phase-3b-clinical-intelligence-report.md).
-- **Phase 4 — Clinical Frontend Interface & End-to-End Verification (Next):** Next.js 16 + React 19 clinician UI with longitudinal timelines, Recharts lab trend charts, doctor handoff/Q&A panels, Jest/Pytest verification, and optional authorized clinical-note/`pgvector` integration.
+- **Phase 3C — Doctor-Facing Frontend Development (Completed):** Responsive Next.js 16 + React 19 + TypeScript + Tailwind CSS v4 clinical web application under [`frontend/`](frontend/) featuring Dashboard, Patient Directory, Patient Profile, Clinical Timeline, Recharts Laboratory Trends (with mixed-unit and missing-numeric guards), Longitudinal Handoff Summary, Clinician Q&A Assistant with expandable DB evidence provenance, Jest test suite (`frontend/__tests__/`), and [`docs/phase-3c-frontend-report.md`](docs/phase-3c-frontend-report.md).
+- **Phase 4 — Future Hardening & Optional Extensions (Planned):** Production clinician authentication/RBAC, automated end-to-end browser verification, and optional authorized MIMIC-IV clinical-note/`pgvector` RAG integration when full dataset access is provisioned.
 
 ---
 

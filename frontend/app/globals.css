@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-clinical-bg: #f6f8f7;
+  --color-clinical-surface: #ffffff;
+  --color-clinical-subtle: #eff4f2;
+  --color-clinical-border: #dce5e1;
+  --color-clinical-ink: #132220;
+  --color-clinical-muted: #526661;
+  --color-clinical-accent: #0f766e;
+  --color-clinical-accent-dark: #115e59;
+  --color-clinical-accent-soft: #e6f4f1;
+  --color-clinical-warn: #b45309;
+  --color-clinical-warn-soft: #fef3c7;
+  --color-clinical-danger: #b91c1c;
+  --color-clinical-danger-soft: #fee2e2;
+  --font-sans: var(--font-inter), "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--color-clinical-bg);
+  color: var(--color-clinical-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}

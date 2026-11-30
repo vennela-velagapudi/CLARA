@@ -1,0 +1,358 @@
+/**
+ * TypeScript interfaces mirroring CLARA FastAPI / Pydantic v2 schemas.
+ * Every field matches `backend/schemas/{common,health,clinical,intelligence}.py`.
+ */
+
+export interface PaginationMeta {
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  pagination: PaginationMeta;
+}
+
+export interface AppHealthResponse {
+  status: string;
+  service: string;
+  version: string;
+  environment: string;
+  dataset: string;
+  notes_module_available: boolean;
+  local_only_inference: boolean;
+  external_llm_enabled: boolean;
+}
+
+export interface PgVectorStatus {
+  available_on_server: boolean;
+  available_version: string | null;
+  enabled_in_database: boolean;
+  enabled_version: string | null;
+  clinical_embeddings_vector_column_type: string | null;
+  vector_search_ready: boolean;
+  status_note: string;
+}
+
+export interface DatabaseHealthResponse {
+  status: string;
+  connected: boolean;
+  database: string | null;
+  server_version: string | null;
+  clinical_tables_expected: number;
+  clinical_tables_accessible: number;
+  pgvector: PgVectorStatus | null;
+  detail: string | null;
+}
+
+export interface LLMHealthResponse {
+  status: string;
+  provider: string;
+  base_url: string;
+  reachable: boolean;
+  configured_model: string;
+  configured_model_available: boolean;
+  configured_embedding_model: string;
+  configured_embedding_model_available: boolean;
+  available_models: string[];
+  deterministic_fallback_enabled: boolean;
+  external_llm_enabled: boolean;
+  detail: string | null;
+}
+
+export interface PatientSummaryItem {
+  subject_id: number;
+  gender: string;
+  anchor_age: number;
+  anchor_year: number;
+  anchor_year_group: string;
+  dod: string | null;
+  admission_count: number;
+  icu_stay_count: number;
+}
+
+export interface PatientDomainCounts {
+  admissions: number;
+  icustays: number;
+  diagnoses_icd: number;
+  drgcodes: number;
+  labevents: number;
+  prescriptions: number;
+  emar: number;
+  pharmacy: number;
+  procedures_icd: number;
+  icu_procedureevents: number;
+  transfers: number;
+  services: number;
+  microbiologyevents: number;
+  omr: number;
+}
+
+export interface PatientDetailResponse {
+  subject_id: number;
+  gender: string;
+  anchor_age: number;
+  anchor_year: number;
+  anchor_year_group: string;
+  dod: string | null;
+  domain_counts: PatientDomainCounts;
+  notes_module_available: boolean;
+  missing_data_notices: string[];
+}
+
+export interface AdmissionItem {
+  hadm_id: number;
+  subject_id: number;
+  admittime: string;
+  dischtime: string;
+  deathtime: string | null;
+  admission_type: string;
+  admission_location: string;
+  discharge_location: string | null;
+  insurance: string;
+  language: string;
+  marital_status: string | null;
+  race: string;
+  edregtime: string | null;
+  edouttime: string | null;
+  hospital_expire_flag: number;
+  is_edouttime_before_edregtime: boolean;
+  source_reference: string;
+}
+
+export interface DiagnosisItem {
+  subject_id: number;
+  hadm_id: number;
+  seq_num: number;
+  icd_code: string;
+  icd_version: number;
+  long_title: string;
+  admittime: string | null;
+  source_reference: string;
+}
+
+export interface LabEventItem {
+  labevent_id: number;
+  subject_id: number;
+  hadm_id: number | null;
+  specimen_id: number;
+  itemid: number;
+  label: string | null;
+  fluid: string;
+  category: string;
+  charttime: string;
+  storetime: string | null;
+  value: string | null;
+  valuenum: number | null;
+  valueuom: string | null;
+  ref_range_lower: number | null;
+  ref_range_upper: number | null;
+  flag: string | null;
+  priority: string | null;
+  comments: string | null;
+  source_reference: string;
+}
+
+export interface MedicationItem {
+  prescription_id: number;
+  subject_id: number;
+  hadm_id: number;
+  pharmacy_id: number;
+  poe_id: string | null;
+  starttime: string;
+  stoptime: string | null;
+  drug_type: string;
+  drug: string;
+  formulary_drug_cd: string | null;
+  gsn: string | null;
+  ndc: string | null;
+  prod_strength: string | null;
+  dose_val_rx: string | null;
+  dose_unit_rx: string | null;
+  form_val_disp: string | null;
+  form_unit_disp: string | null;
+  doses_per_24_hrs: number | null;
+  route: string | null;
+  is_stoptime_before_starttime: boolean;
+  source_reference: string;
+}
+
+export interface ProcedureItem {
+  procedure_source: string;
+  subject_id: number;
+  hadm_id: number;
+  stay_id: number | null;
+  event_date_or_time: string;
+  code_or_itemid: string;
+  code_system: string;
+  description: string;
+  seq_num: number | null;
+  value: number | null;
+  valueuom: string | null;
+  location: string | null;
+  statusdescription: string | null;
+  source_reference: string;
+}
+
+export interface TimelineEventItem {
+  event_type: string;
+  event_time: string;
+  subject_id: number;
+  hadm_id: number | null;
+  stay_id: number | null;
+  title: string;
+  details: Record<string, string | number | boolean | null>;
+  source_reference: string;
+}
+
+export interface EvidenceItem {
+  source_table: string;
+  source_record_id: string;
+  source_reference: string;
+  subject_id: number;
+  hadm_id: number | null;
+  stay_id: number | null;
+  event_time: string | null;
+  description: string;
+  value: string | null;
+  unit: string | null;
+  evidence_kind: "database_fact";
+}
+
+export interface HandoffSummaryContent {
+  patient_overview: string;
+  admission_history: string[];
+  diagnoses_and_codes: string[];
+  medication_history: string[];
+  laboratory_history_and_changes: string[];
+  procedures: string[];
+  icu_stays: string[];
+  transfers_and_services: string[];
+  missing_or_unavailable_information: string[];
+  derived_observations: string[];
+  cited_references: string[];
+}
+
+export interface HandoffSummaryResponse {
+  subject_id: number;
+  generation_mode: "ollama_local" | "deterministic_fallback";
+  model_used: string | null;
+  fallback_reason: string | null;
+  notes_module_available: boolean;
+  historical_medication_disclaimer: string;
+  dataset_limitations: string[];
+  summary: HandoffSummaryContent;
+  database_facts_summary: Record<string, number>;
+  evidence: EvidenceItem[];
+}
+
+export type DerivedRangeStatus =
+  | "within_source_ref_range"
+  | "below_source_ref_range"
+  | "above_source_ref_range"
+  | "unavailable_missing_ref_range_or_numeric";
+
+export interface LabTrendPoint {
+  labevent_id: number;
+  subject_id: number;
+  hadm_id: number | null;
+  charttime: string;
+  storetime: string | null;
+  value: string | null;
+  valuenum: number | null;
+  valueuom: string | null;
+  ref_range_lower: number | null;
+  ref_range_upper: number | null;
+  source_abnormal_flag: string | null;
+  derived_range_status: DerivedRangeStatus;
+  is_missing_numeric: boolean;
+  has_duplicate_charttime: boolean;
+  source_reference: string;
+}
+
+export interface LabTestTrendResponse {
+  subject_id: number;
+  itemid: number;
+  label: string | null;
+  fluid: string;
+  category: string;
+  total_measurements: number;
+  numeric_measurements: number;
+  missing_numeric_count: number;
+  duplicate_timestamp_count: number;
+  source_abnormal_count: number;
+  units_observed: string[];
+  unit_consistency: "consistent" | "mixed_units" | "missing_units" | "no_measurements";
+  earliest_charttime: string | null;
+  latest_charttime: string | null;
+  earliest_valuenum: number | null;
+  latest_valuenum: number | null;
+  derived_absolute_delta: number | null;
+  derived_trend_direction:
+    | "increased"
+    | "decreased"
+    | "unchanged"
+    | "not_computed_insufficient_or_mixed_units";
+  missing_data_notes: string[];
+  pagination: PaginationMeta;
+  points: LabTrendPoint[];
+}
+
+export interface LabCatalogItem {
+  itemid: number;
+  label: string | null;
+  fluid: string;
+  category: string;
+  measurement_count: number;
+  numeric_count: number;
+  source_abnormal_count: number;
+  earliest_charttime: string;
+  latest_charttime: string;
+  latest_value: string | null;
+  latest_valuenum: number | null;
+  latest_unit: string | null;
+}
+
+export interface LabRecentItem {
+  labevent_id: number;
+  subject_id: number;
+  hadm_id: number | null;
+  itemid: number;
+  label: string | null;
+  fluid: string;
+  category: string;
+  charttime: string;
+  value: string | null;
+  valuenum: number | null;
+  valueuom: string | null;
+  ref_range_lower: number | null;
+  ref_range_upper: number | null;
+  source_abnormal_flag: string | null;
+  derived_range_status: string;
+  source_reference: string;
+}
+
+export interface ClinicianQuestionRequest {
+  question: string;
+  hadm_id?: number | null;
+  use_llm?: boolean;
+}
+
+export interface ClinicianAnswerResponse {
+  subject_id: number;
+  hadm_id_filter: number | null;
+  routed_domains: string[];
+  answer_status: "supported" | "partially_supported" | "insufficient_evidence";
+  generation_mode: "ollama_local" | "deterministic_fallback" | "insufficient_evidence_guard";
+  model_used: string | null;
+  fallback_reason: string | null;
+  answer: string;
+  direct_database_facts: string[];
+  derived_observations: string[];
+  missing_or_unavailable_information: string[];
+  cited_references: string[];
+  evidence: EvidenceItem[];
+  dataset_limitations: string[];
+}

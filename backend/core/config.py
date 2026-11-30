@@ -32,7 +32,10 @@ class AppSettings(BaseSettings):
 
     backend_host: str = Field(default="127.0.0.1", alias="BACKEND_HOST")
     backend_port: int = Field(default=8000, alias="BACKEND_PORT")
-    cors_origins_raw: str = Field(default="http://localhost:3000", alias="CORS_ORIGINS")
+    cors_origins_raw: str = Field(
+        default="http://localhost:3000,http://127.0.0.1:3000",
+        alias="CORS_ORIGINS",
+    )
 
     # Local Ollama LLM settings (never external APIs)
     llm_provider: str = Field(default="ollama", alias="LLM_PROVIDER")
