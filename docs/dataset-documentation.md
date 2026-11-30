@@ -1,13 +1,15 @@
-# CLARA — Dataset Documentation (Phase 0)
+# CLARA — Dataset Documentation (MIMIC-IV Clinical Database Demo 2.2)
 
 ## 1. Dataset Overview & Governance
 
-- **Primary Dataset:** MIMIC-IV (Medical Information Mart for Intensive Care IV), downloaded separately to a local directory outside this Git repository.
-- **Storage Policy:** Raw dataset files MUST remain outside the repository (never copied into `data/` or committed to Git).
-- **Privacy & DUA Compliance:**
-  - All work with MIMIC-IV must comply with the applicable PhysioNet / MIMIC Data-Use Agreement (DUA) and license terms.
-  - Raw patient-level records, clinical values, and free-text notes must never be transmitted to external AI APIs (unless explicitly verified as permitted), exposed to coding agents, or printed in logs/reports.
-- **No-Assumptions Policy:** Table names, directory structures, column headers, and data types vary across MIMIC-IV releases (e.g., MIMIC-IV Demo 2.2 vs. full MIMIC-IV 2.2/3.x vs. MIMIC-IV-Note). CLARA never assumes Kaggle table or column names prior to running the local metadata-only audit.
+- **Active Dataset:** **MIMIC-IV Clinical Database Demo 2.2** (`mimic-iv-clinical-database-demo-2.2`), downloaded separately to a local directory outside this Git repository. CLARA intentionally targets this demo cohort (`100` patients) for local development and validation rather than assuming access to the full MIMIC-IV release.
+- **Storage Policy:** Raw dataset files MUST remain outside the repository (never copied into `data/` or committed to Git). Local cleaned Parquet outputs reside under `data/processed/` (Git-ignored).
+- **Privacy, Licensing & DUA Compliance:**
+  - All work with MIMIC-IV must comply with the applicable PhysioNet / MIMIC Data-Use Agreement (DUA) and source license terms (`LICENSE.txt`, `README.txt`, `SHA256SUMS.txt` retained in the local source directory).
+  - Downloading via Kaggle does **not** automatically grant permission for dataset redistribution or external third-party AI processing.
+  - Raw and processed patient-level records, clinical values, and text fields must never be uploaded to GitHub, transmitted to external AI APIs, exposed to coding agents, or printed in logs/reports.
+- **Clinical Notes Availability (`note/` module absent):** MIMIC-IV Clinical Database Demo 2.2 contains `hosp/` and `icu/` modules only and **does not include a `note/` module** (no discharge summaries or radiology reports). Consequently, note-based clinical RAG retrieval is **not currently available or implemented**; the architecture remains ready for future authorized clinical-note integration.
+- **No-Assumptions Policy:** Table names, directory structures, column headers, and data types vary across MIMIC-IV releases. CLARA verifies every table and column against the actual local metadata inventory before cleaning or modeling.
 
 ---
 
@@ -104,11 +106,18 @@ python scripts/inspect_dataset.py "<EXTERNAL_DATASET_DIR>" --output-dir data/aud
 
 ---
 
-## 4. Phase 1 Prerequisites (Not Started in Phase 0)
+## 4. Phase 1 Cleaning Pipeline Status (Completed)
 
-Before beginning preprocessing or PostgreSQL ingestion in Phase 1:
-1. Review the generated local metadata inventory (`data/audit/dataset_inventory.md` and `.json`).
-2. Confirm exact available modules (e.g., `hosp`, `icu`, and whether `note`/unstructured text tables exist in the downloaded edition).
-3. Verify `subject_id` and `hadm_id` column presence and referential integrity across all tables to be ingested.
-4. Define explicit missing-value handling rules so missing clinical data is preserved rather than fabricated.
-5. Design and test the PostgreSQL + `pgvector` schema and Python validation scripts.
+Phase 1 preprocessing and validation have been implemented under [`scripts/data_cleaning/`](../scripts/data_cleaning/) (CLI entrypoint: [`scripts/clean_dataset.py`](../scripts/clean_dataset.py)):
+
+- **Selected Tables:** 22 of 32 audited CSV tables covering CLARA's 10 core clinical domains (`1,091,288` source rows -> `1,091,288` cleaned rows; `0` duplicates removed; `0` hard-quarantined rows).
+- **Excluded Tables:** 10 of 32 tables (`307,312` rows) excluded with explicit justifications in [`docs/data-cleaning-report.md`](data-cleaning-report.md).
+- **Entirely Empty Columns Excluded:** `hosp/microbiologyevents.csv:quantity`, `hosp/pharmacy.csv:expirationdate`, and `hosp/pharmacy.csv:fill_quantity`.
+- **Schema & Code Corrections Verified:**
+  - `icu/procedureevents.csv` uppercase `ORIGINALAMOUNT` and `ORIGINALRATE` normalized to lowercase `originalamount` and `originalrate` (`float64`).
+  - Clinical code columns (`icd_code`, `drg_code`, `ndc`, `gsn`, `formulary_drug_cd`, `emar_id`, `poe_id`) preserved verbatim as strings with leading zeros intact.
+  - Nullable `hadm_id` records preserved as nullable `Int64` in `labevents`, `microbiologyevents`, `emar`, and `transfers`.
+  - Missing numeric clinical measurements preserved strictly as `NULL`/`NaN` (verified zero-imputation safeguard across all tables).
+  - Real EHR order-cancellation anomalies (`stoptime < starttime` in `prescriptions` and `pharmacy`) retained with explicit boolean quality flags rather than silently discarded.
+- **Outputs:** 22 Snappy-compressed Parquet files under local Git-ignored `data/processed/` (`14.82 MB`), machine-readable summary under local Git-ignored `data/audit/cleaning_summary.json`, and full documentation in [`docs/data-cleaning-report.md`](data-cleaning-report.md).
+- **Next Phase (Phase 2 — Not Yet Started):** PostgreSQL + `pgvector` schema creation, verified loading from `data/processed/`, FastAPI backend, patient-scoped SQL retrieval, and local Ollama synthesis with deterministic fallback.

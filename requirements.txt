@@ -1,0 +1,5 @@
+# CLARA — Phase 1 Data Engineering & Validation Dependencies
+pandas>=2.2.0
+numpy>=2.0.0
+pyarrow>=18.0.0
+pytest>=8.0.0
