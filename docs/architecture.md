@@ -103,6 +103,8 @@ This document defines the target architecture and engineering constraints establ
   - **Evidence Context Builder (`backend/retrieval/evidence_context.py`):** Verifies single-patient identity on every item, enforces item (`hybrid_max_fused_items=24`) and character (`hybrid_max_context_chars=10000`) budgets, attaches historical medication disclaimers, and powers both `ClinicianQAService` (`POST /ask`) and `PatientChatService` (`POST /chat`).
 - **Deterministic Fallback:**
   - Whenever local Ollama is unavailable, times out, or fails Pydantic validation, CLARA returns a deterministic, template-structured clinical handoff or Q&A response built directly from the verified PostgreSQL evidence with full `EvidenceItem` citations.
+- **Offline Evaluation & Benchmarking (Implemented in Phase 5A — `scripts/evaluation/`):**
+  - Reproducible SQL-derived 33-case benchmark across 11 clinical categories comparing `sql_only`, `vector_only`, `hybrid`, and `auto_routed` retrieval on `Precision@5`, `Recall@5`, `MRR`, `nDCG@5`, evidence coverage, duplicate rate, patient isolation, and stage-level latencies, paired with a deterministic 6-check answer-quality evaluator and 10-scenario security/robustness Pytest suite (`tests/test_phase5a_evaluation.py`). Exports strictly sanitized, clinical-text-free CSV/JSON results to `docs/evaluation/` and keeps local ground-truth datasets in gitignored `data/evaluation/`.
 
 ---
 

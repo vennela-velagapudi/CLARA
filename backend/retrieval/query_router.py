@@ -155,6 +155,16 @@ def route_clinical_query(
     """Deterministically analyze clinician query intent, domains, and optimal retrieval mode."""
     asks_unsupported = bool(UNSUPPORTED_NOTE_PATTERNS.search(question))
     routing_text = UNSUPPORTED_NOTE_PATTERNS.sub(" ", question) if asks_unsupported else question
+    if asks_unsupported:
+        # Strip framing prepositions like "from this admission" / "during the visit" and verb
+        # "summarize" when they merely modify the unavailable clinical note/radiology document.
+        routing_text = re.sub(
+            r"\b(?:from|during|for|of|in)\s+(?:this|the|that|last|recent)?\s*(?:hospital\s+)?(?:admission|visit|encounter)\b",
+            " ",
+            routing_text,
+            flags=re.IGNORECASE,
+        )
+        routing_text = re.sub(r"\bsummariz(?:e|ing)\b", " ", routing_text, flags=re.IGNORECASE)
 
     matched: list[str] = [
         domain for domain, pattern in DOMAIN_PATTERNS.items() if pattern.search(routing_text)
