@@ -1,11 +1,12 @@
-"""Patient-scoped clinician Q&A service powered by Phase 4C Hybrid SQL + pgvector Retrieval.
+"""Patient-scoped clinician Q&A service powered by Hybrid SQL + pgvector Retrieval (Phases 4C & 5B).
 
 Workflow:
   Clinician question -> patient identity validation -> deterministic query routing
   -> HybridRetrievalService (SQL + patient-scoped pgvector + weighted rank fusion & dedup)
-  -> EvidenceContextBuilder (single-patient verification + size/item budgets + disclaimers)
+  -> EvidenceContextBuilder (single-patient verification, E# provenance IDs, truncation-safe facts)
   -> local Ollama structured synthesis (or deterministic fallback / insufficient-evidence guard)
-  -> Pydantic validation & strict evidence-reference verification.
+  -> Pydantic validation & strict evidence-reference verification (resolves valid E# IDs to exact
+     source_reference strings and strips any unretrieved/hallucinated references).
 
 Privacy & safety rules:
 - The LLM NEVER writes or executes SQL.
@@ -16,6 +17,7 @@ Privacy & safety rules:
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -39,11 +41,59 @@ from backend.services.handoff_service import DATASET_LIMITATIONS
 
 logger = get_logger("services.qa")
 
+_SHORT_EID_INLINE_RE = re.compile(r"\[(E\d+)\]", re.IGNORECASE)
+_SHORT_EID_EXACT_RE = re.compile(r"^\[?(E\d+)\]?$", re.IGNORECASE)
+
 
 def route_question(question: str) -> tuple[list[str], bool]:
     """Backward-compatible wrapper around Phase 4C `route_clinical_query`."""
     decision = route_clinical_query(question)
     return list(decision.routed_domains), decision.asks_unsupported_notes
+
+
+def _expand_valid_short_eids(text: str, eid_to_ref: dict[str, str]) -> str:
+    """Replace valid inline `[E1]` tags with exact verified `[source_reference]`.
+
+    Invalid IDs (e.g., `[E99]`) are intentionally left untouched so strict citation
+    validators still detect fabricated evidence IDs rather than silently hiding them.
+    """
+    if not text or not eid_to_ref:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group(1).upper()
+        ref = eid_to_ref.get(key)
+        return f"[{ref}]" if ref is not None else match.group(0)
+
+    return _SHORT_EID_INLINE_RE.sub(_replace, text)
+
+
+def _normalize_cited_references(
+    raw_refs: list[str],
+    *,
+    allowed_refs: set[str],
+    eid_to_ref: dict[str, str],
+) -> list[str]:
+    """Resolve valid `E#` or exact `source_reference` entries and strictly strip any unretrieved ref."""
+    verified: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_refs:
+        cleaned = str(raw).strip().strip("[]").strip()
+        if not cleaned:
+            continue
+        resolved: str | None = None
+        if cleaned in allowed_refs:
+            resolved = cleaned
+        else:
+            m = _SHORT_EID_EXACT_RE.match(cleaned)
+            if m:
+                candidate = eid_to_ref.get(m.group(1).upper())
+                if candidate and candidate in allowed_refs:
+                    resolved = candidate
+        if resolved and resolved not in seen:
+            seen.add(resolved)
+            verified.append(resolved)
+    return verified
 
 
 class ClinicianQAService:
@@ -71,6 +121,7 @@ class ClinicianQAService:
         request: ClinicianQuestionRequest,
         *,
         conversation_history: list[dict[str, Any]] | None = None,
+        model_override: str | None = None,
     ) -> ClinicianAnswerResponse:
         """Execute end-to-end grounded hybrid Q&A for a single validated patient."""
         # 1. Execute patient-isolated routing + SQL/vector/hybrid retrieval + fusion.
@@ -196,6 +247,7 @@ class ClinicianQAService:
         )
         retrieval_meta_dict["context_truncated"] = ctx.context_truncated
         retrieval_meta_dict["context_chars"] = ctx.serialized_chars
+        retrieval_meta_dict["formatted_evidence_chars"] = len(ctx.formatted_evidence_text)
 
         evidence_items = [ev.to_evidence_item() for ev in ctx.selected_evidence]
         allowed_refs = {ev.source_reference for ev in evidence_items}
@@ -230,20 +282,38 @@ class ClinicianQAService:
                 retrieval_metadata=retrieval_meta_dict,
             )
 
-        # 6. Local Ollama synthesis with strict Pydantic schema + reference validation.
+        # 6. Local Ollama synthesis with compact structured evidence + strict Pydantic & citation validation.
+        active_model = model_override or self.settings.ollama_model
         user_prompt = build_qa_user_prompt(
             request.question,
             ctx.evidence_bundle,
             conversation_history=conversation_history,
+            formatted_evidence_text=ctx.formatted_evidence_text,
         )
         try:
             llm_payload = self.ollama.generate_structured(
                 system_prompt=QA_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
                 response_model=LLMQuestionAnswerPayload,
+                model=active_model,
             )
-            valid_refs = [r for r in llm_payload.cited_references if r in allowed_refs]
-            if not valid_refs:
+
+            answer_text = _expand_valid_short_eids(llm_payload.answer, ctx.evidence_id_to_ref)
+            expanded_facts = [
+                _expand_valid_short_eids(f, ctx.evidence_id_to_ref)
+                for f in llm_payload.direct_database_facts
+            ]
+            expanded_derived = [
+                _expand_valid_short_eids(o, ctx.evidence_id_to_ref)
+                for o in llm_payload.derived_observations
+            ]
+
+            valid_refs = _normalize_cited_references(
+                llm_payload.cited_references,
+                allowed_refs=allowed_refs,
+                eid_to_ref=ctx.evidence_id_to_ref,
+            )
+            if not valid_refs and llm_payload.answer_status != "insufficient_evidence":
                 valid_refs = all_ref_list[:12]
 
             merged_missing = list(llm_payload.missing_or_unavailable_information)
@@ -261,11 +331,11 @@ class ClinicianQAService:
                 routed_domains=domains,
                 answer_status=final_status,
                 generation_mode="ollama_local",
-                model_used=self.settings.ollama_model,
+                model_used=active_model,
                 fallback_reason=None,
-                answer=llm_payload.answer,
-                direct_database_facts=llm_payload.direct_database_facts or ctx.direct_database_facts[:6],
-                derived_observations=llm_payload.derived_observations or ctx.derived_observations,
+                answer=answer_text,
+                direct_database_facts=expanded_facts or ctx.direct_database_facts[:6],
+                derived_observations=expanded_derived or ctx.derived_observations,
                 missing_or_unavailable_information=merged_missing,
                 cited_references=valid_refs,
                 evidence=evidence_items,

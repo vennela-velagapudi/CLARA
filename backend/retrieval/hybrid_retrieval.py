@@ -576,7 +576,7 @@ class HybridRetrievalService:
         """Execute patient-scoped SQL, vector, or hybrid retrieval with fusion and timing."""
         t_total0 = time.perf_counter()
         # 1. Validate patient exists first (404 PatientNotFoundError if absent)
-        self.repo.get_patient_detail(subject_id)
+        patient_detail = self.repo.get_patient_detail(subject_id)
 
         # 2. Deterministic query routing
         decision: QueryRouteDecision = route_clinical_query(
@@ -605,7 +605,9 @@ class HybridRetrievalService:
         direct_facts: list[str] = []
         derived_obs: list[str] = []
         missing_notes: list[str] = []
-        sections: dict[str, Any] = {}
+        sections: dict[str, Any] = {
+            "patient_domain_counts": patient_detail.domain_counts.model_dump(),
+        }
 
         if decision.asks_unsupported_notes:
             missing_notes.append(
@@ -630,13 +632,14 @@ class HybridRetrievalService:
                     direct_facts,
                     derived_obs,
                     sql_missing,
-                    sections,
+                    sql_sections,
                 ) = self._run_sql_retrieval(
                     subject_id=subject_id,
                     domains=sql_domains,
                     hadm_id=request.hadm_id,
                     limit_per_domain=request.sql_limit_per_domain,
                 )
+                sections.update(sql_sections)
                 for note in sql_missing:
                     if note not in missing_notes:
                         missing_notes.append(note)

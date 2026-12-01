@@ -45,6 +45,8 @@ class AppSettings(BaseSettings):
         default="nomic-embed-text:latest",
         alias="OLLAMA_EMBEDDING_MODEL",
     )
+    ollama_num_ctx: int = Field(default=6144, ge=2048, le=32768, alias="OLLAMA_NUM_CTX")
+    ollama_num_predict: int = Field(default=1024, ge=256, le=4096, alias="OLLAMA_NUM_PREDICT")
     llm_timeout_seconds: float = Field(default=60.0, alias="LLM_TIMEOUT_SECONDS")
     enable_deterministic_fallback: bool = Field(
         default=True,

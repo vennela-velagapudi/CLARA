@@ -187,8 +187,8 @@ class OllamaClient:
             "format": response_model.model_json_schema(),
             "options": {
                 "temperature": 0.0,
-                "num_ctx": 4096,
-                "num_predict": 1024,
+                "num_ctx": self.settings.ollama_num_ctx,
+                "num_predict": self.settings.ollama_num_predict,
             },
             "messages": [
                 {"role": "system", "content": system_prompt},

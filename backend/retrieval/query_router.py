@@ -20,10 +20,13 @@ from backend.schemas.retrieval import ExecutedRetrievalMode, QueryIntent
 # Unsupported / absent data patterns in MIMIC-IV Demo 2.2 (no note/ module, no allergy/social tables)
 UNSUPPORTED_NOTE_PATTERNS = re.compile(
     r"\b("
-    r"discharge summar(?:y|ies)|radiology|x[\-\s]?ray|ct scan|mri|ultrasound report|"
-    r"clinical note|progress note|nursing note|physician note|consult note|"
-    r"allerg(?:y|ies)|family history|social history|smoking history|alcohol history|"
-    r"physical exam|chief complaint|history of present illness|hpi"
+    r"discharge summar(?:y|ies)|radiology(?:\s+reports?)?|x[\-\s]?ray(?:\s+reports?)?|"
+    r"ct scan(?:\s+reports?)?|mri(?:\s+reports?)?|ultrasound report|"
+    r"clinical notes?|progress notes?|nursing notes?|physician notes?|consult notes?|"
+    r"(?:drug|medication|med|food|penicillin|antibiotic|latex|contrast|environmental)\s+allerg(?:y|ies)|"
+    r"(?:drug|medication)\s+intolerances?|adverse drug reactions?|allerg(?:y|ies)|"
+    r"family history|social history|smoking history|alcohol history|substance use history|"
+    r"physical exam(?:ination)?|chief complaint|history of present illness|hpi"
     r")\b",
     re.IGNORECASE,
 )
