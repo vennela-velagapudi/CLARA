@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep, get_embedding_provider, get_ollama_client
 from backend.core.config import AppSettings, get_app_settings
-from backend.core.security import require_clinical_access
+from backend.core.rbac import require_clinical_generation, require_clinical_read
 from backend.llm.ollama_client import OllamaClient
 from backend.retrieval.embeddings import EmbeddingProvider
 from backend.schemas.clinical import LabEventItem
@@ -30,7 +30,7 @@ from backend.services.qa_service import ClinicianQAService
 router = APIRouter(
     prefix="/patients",
     tags=["Clinical Intelligence"],
-    dependencies=[Depends(require_clinical_access)],
+    dependencies=[Depends(require_clinical_read)],
 )
 
 SubjectIdParam = Annotated[int, Path(gt=0, description="MIMIC-IV patient subject_id")]
@@ -43,6 +43,7 @@ HadmFilterParam = Annotated[int | None, Query(gt=0, description="Optional hospit
 @router.get(
     "/{subject_id}/handoff-summary",
     response_model=HandoffSummaryResponse,
+    dependencies=[Depends(require_clinical_generation)],
     summary="Generate complete patient-scoped longitudinal clinical handoff summary",
 )
 def get_handoff_summary(
@@ -162,6 +163,7 @@ def get_lab_test_trend(
 @router.post(
     "/{subject_id}/ask",
     response_model=ClinicianAnswerResponse,
+    dependencies=[Depends(require_clinical_generation)],
     summary="Answer a clinician question strictly from patient-scoped hybrid SQL + pgvector evidence",
 )
 def ask_patient_question(

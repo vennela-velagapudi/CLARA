@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep, get_embedding_provider, get_ollama_client
 from backend.core.config import AppSettings, get_app_settings
-from backend.core.security import require_clinical_access
+from backend.core.rbac import require_clinical_chat
 from backend.llm.ollama_client import OllamaClient
 from backend.retrieval.embeddings import EmbeddingProvider
 from backend.schemas.chat import (
@@ -23,7 +23,7 @@ from backend.services.chat_service import PatientChatService
 router = APIRouter(
     prefix="/patients",
     tags=["Patient Chatbot"],
-    dependencies=[Depends(require_clinical_access)],
+    dependencies=[Depends(require_clinical_chat)],
 )
 
 SubjectIdParam = Annotated[int, Path(gt=0, description="MIMIC-IV patient subject_id")]

@@ -1,6 +1,6 @@
-# CLARA — Security, Privacy & Clinical Data Governance (Phases 0–6A)
+# CLARA — Security, Privacy & Clinical Data Governance (Phases 0–6B)
 
-This document summarizes the privacy, compliance, authentication, and security controls enforced across Phases 0–6A of CLARA.
+This document summarizes the privacy, compliance, authentication, role-based access control, and security controls enforced across Phases 0–6B of CLARA.
 
 ---
 
@@ -39,6 +39,12 @@ This document summarizes the privacy, compliance, authentication, and security c
   - **Hashed Refresh Tokens & Replay Protection:** Opaque refresh tokens (`384`-bit cryptographic randomness) are stored exclusively as SHA-256 hex hashes (`auth_sessions.refresh_token_hash`). Rotating a refresh token revokes the predecessor and issues a replacement in the same `token_family_id`. Replaying any revoked/rotated refresh token immediately revokes the entire `token_family_id` (`revocation_reason="refresh_token_reuse_detected"`).
   - **Production Fail-Closed Startup:** `create_app()` calls `AppSettings.validate_security_posture()`, refusing startup in any non-development environment (`APP_ENV` outside `development`/`dev`/`local`/`test`) if `API_AUTH_ENABLED=false` or `JWT_SECRET_KEY` is missing, shorter than 32 characters, or contains placeholder markers.
   - **Local Clinician Seeding:** `scripts/auth/seed_local_users.py` prompts securely via `getpass.getpass()` (or `--password-env`) and never hardcodes credentials or accepts plaintext passwords as CLI arguments.
+- **Phase 6B Role-Based Access Control (RBAC) & Admin Account Governance:**
+  - **Centralized RBAC (`backend/core/rbac.py`):** Enforces `doctor`, `admin`, and `auditor` roles via reusable FastAPI dependencies (`require_authenticated_user`, `require_roles`, `require_admin`, `require_auditor_or_admin`, `require_clinical_read`, `require_clinical_generation`, `require_clinical_chat`).
+  - **Authoritative Database Role Enforcement:** Every authenticated request resolves `AuthContext.role` directly from PostgreSQL `users.role` (never trusting frontend headers, request bodies, or stale JWT `role` claims), so role promotions and demotions take effect immediately even for existing access tokens.
+  - **Least-Privilege Clinical Separation:** `auditor` accounts may view clinical records and read-only security metadata (`GET /api/v1/security/overview`) but receive `403 Forbidden` on summary generation (`/summary-preview`, `/handoff-summary`), clinical Q&A (`/ask`), patient chat (`/chat*`), and all `/api/v1/admin/*` endpoints. `doctor` accounts receive `403 Forbidden` on all `/api/v1/admin/*` and `/api/v1/security/*` endpoints before resource lookups occur (preventing account ID enumeration).
+  - **Administrative Safeguards (`backend/services/admin_service.py`):** No public registration or unauthenticated admin bootstrap exists. Admin APIs prevent mass assignment (`extra="forbid"`), reject duplicate emails (`409`), block self-deactivation and self-demotion (`400`), protect the last active administrator (`409`), and immediately revoke all active `auth_sessions` upon account deactivation or `/revoke-sessions`.
+  - **Known Limitation Prior to Phase 6C:** Patient-to-doctor assignment authorization (`doctor_patient_assignments`) and per-user patient chat ownership are **not yet enforced**; any authenticated `doctor` or `admin` can currently access all 100 demo patients until Phase 6C is implemented.
 
 ---
 

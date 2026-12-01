@@ -1,4 +1,4 @@
-# CLARA — API Documentation (Phases 3A–6A)
+# CLARA — API Documentation (Phases 3A–6B)
 
 Base URL (local development): `http://127.0.0.1:8000`
 
@@ -51,6 +51,37 @@ All `/api/v1/auth/*` responses set `Cache-Control: no-store` and `Pragma: no-cac
 - Keep short-lived access tokens strictly in memory (`frontend/lib/api/client.ts` will be upgraded in Phase 6D; never persist access tokens in `localStorage`).
 - On `401` responses, perform a single coalesced refresh attempt before clearing auth state and redirecting to `/login`.
 - Planned Phase 6D browser hardening: `HttpOnly`, `SameSite=Lax` refresh cookie transport with CORS `allow_credentials=True` for explicit frontend origins.
+
+---
+
+## 2C. Role-Based Access Control (RBAC) & Admin Account Management (Phase 6B)
+
+CLARA enforces three clinician/staff roles loaded authoritatively from PostgreSQL `users.role` on every authenticated request (so role changes take effect immediately, even for existing un-expired access tokens):
+
+| Operation | `doctor` | `admin` | `auditor` |
+| :--- | :---: | :---: | :---: |
+| Login, `/auth/me`, logout, change own password | Yes | Yes | Yes |
+| View clinical patient records & labs (`/patients/*`, `/retrieve`) | Yes* | Yes | Yes |
+| Generate summaries & ask clinical questions (`/summary-preview`, `/handoff-summary`, `/ask`) | Yes* | Yes | No (`403`) |
+| Use patient chatbot (`/chat/history`, `/chat`, `DELETE /chat/history`) | Yes* | Yes | No (`403`) |
+| Admin account management (`/api/v1/admin/*`) | No (`403`) | Yes | No (`403`) |
+| Read-only security/account metadata (`GET /api/v1/security/overview`) | No (`403`) | Yes | Yes |
+
+> *\*Note:* Patient-to-doctor assignment authorization is **not yet implemented** and is scoped for Phase 6C.
+
+All `/api/v1/admin/*` and `/api/v1/security/*` endpoints strictly require a verified Bearer JWT backed by an active database session (never bypassed in local dev) and emit `Cache-Control: no-store` and `Pragma: no-cache`.
+
+| Method & Path | Role Required | Description |
+| :--- | :--- | :--- |
+| `POST /api/v1/admin/users` | `admin` | Create a clinician account (`201`). Validates email uniqueness (`409`), role (`doctor`/`admin`/`auditor`), and strong password policy (`422`), storing only an Argon2id hash. Rejects extra fields (mass-assignment protection). |
+| `GET /api/v1/admin/users` | `admin` | Paginated clinician account listing (`limit` 1..100, `offset >= 0`) with optional filters: `role`, `is_active`, `department`, `search`. Never returns password hashes or tokens. |
+| `GET /api/v1/admin/users/{user_id}` | `admin` | Retrieve safe account details, lockout state, and active session count (`404` if not found). |
+| `PATCH /api/v1/admin/users/{user_id}` | `admin` | Update permitted fields (`full_name`, `role`, `department`, `unlock_account`). Prevents self-demotion (`400`) and demoting the last active admin (`409`). Role changes take effect immediately. |
+| `POST /api/v1/admin/users/{user_id}/activate` | `admin` | Activate a clinician account and reset lockout counters. |
+| `POST /api/v1/admin/users/{user_id}/deactivate` | `admin` | Deactivate a clinician account and immediately revoke all active sessions. Prevents self-deactivation (`400`) and deactivating the last active admin (`409`). |
+| `POST /api/v1/admin/users/{user_id}/revoke-sessions` | `admin` | Immediately revoke all active sessions for the specified account. |
+| `GET /api/v1/admin/overview` | `admin` | Safe aggregate account statistics (`total_accounts`, `active_accounts`, `inactive_accounts`, `locked_accounts`, `accounts_by_role`, `active_sessions`, security flags). Zero clinical patient data. |
+| `GET /api/v1/security/overview` | `admin`, `auditor` | Read-only aggregate account and security posture metadata (zero clinical patient data, zero PII/secrets). |
 
 ---
 
@@ -224,9 +255,12 @@ Internal stack traces, SQL queries, and credentials are never returned to client
 
 | HTTP Status | `error` Code | Trigger |
 | :--- | :--- | :--- |
+| `400` | `http_error` | Disallowed self-targeted administrative operation (e.g., admin attempting to deactivate or demote their own account, or reusing current password) |
 | `401` | `http_error` | Missing, expired, revoked, or invalid Bearer JWT / refresh token (or `X-API-Key` if legacy service token is configured) |
-| `404` | `patient_not_found` | Requested `subject_id` does not exist in `patients` |
-| `422` | `validation_error` | Invalid path/query/body parameter type, range, email format, or password-policy violation |
+| `403` | `http_error` | Authenticated caller lacks required RBAC role permission for the requested endpoint |
+| `404` | `patient_not_found` / `http_error` | Requested `subject_id` (clinical routes) or `user_id` (admin routes) does not exist |
+| `409` | `http_error` | Conflict such as duplicate account email or attempting to deactivate/demote the last active administrator |
+| `422` | `validation_error` | Invalid path/query/body parameter type, range, email format, role value, extra mass-assignment field, or password-policy violation |
 | `423` | `http_error` | Clinician account temporarily locked after repeated failed login attempts |
 | `503` | `database_error` / `llm_*` | Local PostgreSQL or local Ollama unavailable (when fallback is disabled) |
 | `500` | `internal_server_error` | Generic safe fallback for unexpected server errors |

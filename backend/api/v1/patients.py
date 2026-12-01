@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep, get_ollama_client
 from backend.core.config import AppSettings, get_app_settings
-from backend.core.security import AuthContext, require_clinical_access
+from backend.core.rbac import require_clinical_generation, require_clinical_read
+from backend.core.security import AuthContext
 from backend.llm.ollama_client import OllamaClient
 from backend.retrieval.clinical_repository import ClinicalRepository
 from backend.schemas.clinical import (
@@ -33,7 +34,7 @@ from backend.services.summary_service import LongitudinalSummaryService
 router = APIRouter(
     prefix="/patients",
     tags=["Patients"],
-    dependencies=[Depends(require_clinical_access)],
+    dependencies=[Depends(require_clinical_read)],
 )
 
 SubjectIdParam = Annotated[int, Path(gt=0, description="MIMIC-IV patient subject_id")]
@@ -52,7 +53,7 @@ def list_patients(
     offset: OffsetParam = 0,
     gender: Annotated[str | None, Query(pattern="^[MFmf]$")] = None,
     session: Session = Depends(get_db_session_dep),
-    _auth: AuthContext = Depends(require_clinical_access),
+    _auth: AuthContext = Depends(require_clinical_read),
 ) -> PaginatedResponse[PatientSummaryItem]:
     repo = ClinicalRepository(session)
     return repo.list_patients(limit=limit, offset=offset, gender=gender)
@@ -233,6 +234,7 @@ def get_patient_microbiology(
 @router.get(
     "/{subject_id}/summary-preview",
     response_model=LongitudinalSummaryResponse,
+    dependencies=[Depends(require_clinical_generation)],
     summary="Phase 3A longitudinal summary foundation (local Ollama with deterministic fallback)",
 )
 def get_patient_summary_preview(
