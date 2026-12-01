@@ -1,4 +1,4 @@
-# CLARA — API Documentation (Phases 3A–6D)
+# CLARA — API Documentation (Phases 3A–6F)
 
 Base URL (local development): `http://127.0.0.1:8000`
 
@@ -70,7 +70,7 @@ CLARA enforces three clinician/staff roles loaded authoritatively from PostgreSQ
 | Admin account & assignment management (`/api/v1/admin/*`) | No (`403`) | Yes | No (`403`) |
 | Read-only security/account metadata (`GET /api/v1/security/overview`) | No (`403`) | Yes | Yes |
 
-> *Phase 6C & 6D Enforced:* `doctor` and `auditor` accounts require an active `doctor_patient_assignments` record for every patient-specific route, `GET /api/v1/patients` applies the assignment filter in SQL prior to pagination and total counts, and the Next.js frontend enforces clinician login, protected routes, and role-aware navigation. Persistent audit logging (Phase 6E) and rate limiting / security response headers (Phase 6F) remain planned.
+> *Phases 6C–6E Enforced:* `doctor` and `auditor` accounts require an active `doctor_patient_assignments` record for every patient-specific route, `GET /api/v1/patients` applies the assignment filter in SQL prior to pagination and total counts, the Next.js frontend enforces clinician login, protected routes, and role-aware navigation, all security/clinical-access events are written to the SHA-256 hash-chained `audit_logs` table, and shared PostgreSQL-backed rate limiting + defensive HTTP security headers are enforced across routes.
 
 All `/api/v1/admin/*` and `/api/v1/security/*` endpoints strictly require a verified Bearer JWT backed by an active database session (never bypassed in local dev) and emit `Cache-Control: no-store` and `Pragma: no-cache`.
 

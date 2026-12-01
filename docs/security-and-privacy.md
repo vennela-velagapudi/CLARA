@@ -81,3 +81,27 @@ This document summarizes the privacy, compliance, authentication, role-based acc
   - `Cache-Control: no-store` and `Pragma: no-cache` are enforced across `/api/v1/auth/*`, `/api/v1/patients/*`, `/api/v1/admin/*`, and `/api/v1/security/*`.
   - `frontend/next.config.ts` disables `X-Powered-By` and sets defensive headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Content-Security-Policy` without `'unsafe-eval'` in production).
 - **Research Prototype Boundary:** CLARA remains an academic/research prototype using MIMIC-IV Demo 2.2. It has **not** undergone independent penetration testing, HIPAA/SOC 2 certification, or clinical validation and is not cleared for live patient care.
+
+---
+
+## 6. Local Database Backup & Restore Procedure
+
+Because `clara_db` contains de-identified MIMIC-IV Demo 2.2 clinical records, embeddings, clinician accounts, and hash-chained audit logs, database dumps MUST always be written to an external local folder outside the Git repository (such as `%USERPROFILE%\.clara_backups\`) and NEVER committed to Git.
+
+```powershell
+# 1. Create a compressed custom-format backup outside the Git repository
+$backupDir = Join-Path $env:USERPROFILE ".clara_backups"
+New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+$stamp = Get-Date -Format "yyyyMMdd_HHmmss"
+docker exec clara-postgres pg_dump -U clara_user -d clara_db -Fc -f "/tmp/clara_db_$stamp.dump"
+docker cp "clara-postgres:/tmp/clara_db_$stamp.dump" (Join-Path $backupDir "clara_db_$stamp.dump")
+docker exec clara-postgres rm -f "/tmp/clara_db_$stamp.dump"
+
+# 2. Restore into an isolated test database (NEVER overwrite live clara_db without verification)
+docker exec -i clara-postgres psql -U clara_user -d postgres -c "CREATE DATABASE clara_restore_test;"
+docker cp (Join-Path $backupDir "clara_db_$stamp.dump") "clara-postgres:/tmp/restore.dump"
+docker exec clara-postgres pg_restore -U clara_user -d clara_restore_test --no-owner --no-privileges /tmp/restore.dump
+docker exec clara-postgres rm -f /tmp/restore.dump
+```
+
+After any restore, verify Alembic head (`0006_audit_and_rate_limits`), clinical table row counts (`100` patients, `38,883` embeddings), and `GET /api/v1/security/audit-logs/verify` (`valid: true`).
