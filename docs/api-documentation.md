@@ -1,4 +1,4 @@
-# CLARA — API Documentation (Phase 3A)
+# CLARA — API Documentation (Phases 3A–4C)
 
 Base URL (local development): `http://127.0.0.1:8000`
 
@@ -56,9 +56,10 @@ All patient endpoints validate `subject_id > 0` (`422` on non-integer or `<= 0`;
 | `GET /api/v1/patients/{subject_id}/labs/recent` | `hadm_id` (optional), `limit` (`50`), `offset` (`0`) | **Phase 3B:** Most recent recorded result per distinct laboratory `itemid` |
 | `GET /api/v1/patients/{subject_id}/labs/trends` | `start_time`, `end_time`, `hadm_id`, `limit` (`50`), `offset` (`0`) | **Phase 3B:** Catalog of laboratory tests observed for this patient with measurement counts and latest values |
 | `GET /api/v1/patients/{subject_id}/labs/trends/{itemid}` | `start_time`, `end_time`, `hadm_id`, `limit` (`100`), `offset` (`0`) | **Phase 3B:** Chronological trend series for one `itemid` with duplicate-timestamp detection, missing-numeric preservation, source-flag vs. derived-range distinction, and unit-safe delta calculation |
-| `POST /api/v1/patients/{subject_id}/ask` | JSON body: `{"question": "...", "hadm_id": null, "use_llm": true}` | **Phase 3B:** Grounded clinician Q&A via deterministic query routing -> patient-scoped parameterized SQL -> local Ollama synthesis (or deterministic fallback / `insufficient_evidence` guard) with verified `EvidenceItem` provenance |
+| `POST /api/v1/patients/{subject_id}/retrieve` | JSON body: `{"question": "...", "top_k": 10, "retrieval_mode": "auto\|sql\|vector\|hybrid", "sql_limit_per_domain": 12, "similarity_threshold": null, "hadm_id": null}` | **Phase 4C:** Patient-scoped hybrid retrieval returning SQL candidates, `pgvector` semantic matches, deduplicated weighted-fusion evidence, provenance references, retrieval metadata, and stage latency timings |
+| `POST /api/v1/patients/{subject_id}/ask` | JSON body: `{"question": "...", "hadm_id": null, "use_llm": true, "retrieval_mode": "auto"}` | **Phase 3B + 4C:** Grounded clinician Q&A powered by hybrid SQL + `pgvector` retrieval fusion -> bounded evidence context -> local Ollama synthesis (or deterministic fallback / `insufficient_evidence` guard) with verified `EvidenceItem` provenance and optional `retrieval_metadata` |
 | `GET /api/v1/patients/{subject_id}/chat/history` | — | **Phase 3D:** Retrieve or initialize the isolated persistent chat session and chronological message history for `subject_id` |
-| `POST /api/v1/patients/{subject_id}/chat` | JSON body: `{"message": "...", "hadm_id": null, "use_llm": true}` | **Phase 3D:** Send a patient-scoped chat message using same-patient follow-up context -> parameterized SQL retrieval -> local Ollama (or deterministic fallback / `insufficient_evidence` guard) -> persist both user and assistant messages strictly under `(session_id, subject_id)` |
+| `POST /api/v1/patients/{subject_id}/chat` | JSON body: `{"message": "...", "hadm_id": null, "use_llm": true}` | **Phase 3D + 4C:** Send a patient-scoped chat message using same-patient follow-up context -> hybrid SQL + `pgvector` retrieval -> local Ollama (or deterministic fallback / `insufficient_evidence` guard) -> persist both user and assistant messages strictly under `(session_id, subject_id)` |
 | `DELETE /api/v1/patients/{subject_id}/chat/history` | — | **Phase 3D:** Clear ONLY the selected patient's persistent chat messages without affecting any other patient's session |
 
 ### Example `POST /api/v1/patients/{subject_id}/ask` Request & Response Structure
@@ -105,7 +106,91 @@ All patient endpoints validate `subject_id > 0` (`422` on non-integer or `<= 0`;
   "dataset_limitations": [
     "Dataset is MIMIC-IV Clinical Database Demo 2.2 (100 patients, 22 structured tables; not full MIMIC-IV).",
     "No note/ module exists in this dataset: discharge summaries, radiology reports, and clinical notes are unavailable."
-  ]
+  ],
+  "retrieval_metadata": {
+    "requested_mode": "auto",
+    "executed_mode": "hybrid",
+    "query_intent": "diagnosis_medication",
+    "sql_result_count": 12,
+    "vector_result_count": 4,
+    "fused_result_count": 15,
+    "deduplicated_overlap_count": 1,
+    "context_truncated": false,
+    "timing": {
+      "sql_ms": 38.2,
+      "vector_embed_ms": 310.5,
+      "vector_search_ms": 11.4,
+      "vector_total_ms": 321.9,
+      "fusion_ms": 0.2,
+      "total_ms": 390.1
+    }
+  }
+}
+```
+
+### Example `POST /api/v1/patients/{subject_id}/retrieve` Request & Response Structure
+
+**Request:**
+```json
+{
+  "question": "Does this patient have kidney or cardiac failure?",
+  "top_k": 10,
+  "retrieval_mode": "auto",
+  "sql_limit_per_domain": 12,
+  "similarity_threshold": 0.35,
+  "hadm_id": null
+}
+```
+
+**Response structure (fields only — no real patient values shown):**
+```json
+{
+  "subject_id": 10000032,
+  "hadm_id_filter": null,
+  "retrieval_mode": "sql | vector | hybrid | none",
+  "sql_results": [],
+  "vector_results": [],
+  "fused_evidence": [
+    {
+      "source_table": "diagnoses_icd",
+      "source_record_id": "<hadm_id>:<seq_num>",
+      "source_reference": "diagnoses_icd:<subject_id>:<hadm_id>:<seq_num>",
+      "subject_id": 10000032,
+      "hadm_id": 12345678,
+      "stay_id": null,
+      "event_time": "ISO-8601 timestamp or null",
+      "description": "Structured database fact or semantic snippet",
+      "retrieval_method": "sql | vector | hybrid",
+      "sql_score": 1.0,
+      "vector_score": 0.84,
+      "cosine_similarity": 0.84,
+      "fused_score": 1.0
+    }
+  ],
+  "source_references": ["diagnoses_icd:..."],
+  "retrieval_metadata": {
+    "requested_mode": "auto",
+    "executed_mode": "hybrid",
+    "query_intent": "semantic_clinical_context",
+    "sql_weight": 0.65,
+    "vector_weight": 0.35,
+    "overlap_bonus": 0.1,
+    "similarity_threshold": 0.35,
+    "sql_result_count": 0,
+    "vector_result_count": 2,
+    "fused_result_count": 2,
+    "deduplicated_overlap_count": 0,
+    "vector_fallback_reason": null,
+    "notes_module_available": false
+  },
+  "timing": {
+    "sql_ms": 0.0,
+    "vector_embed_ms": 320.0,
+    "vector_search_ms": 12.1,
+    "vector_total_ms": 332.1,
+    "fusion_ms": 0.05,
+    "total_ms": 365.4
+  }
 }
 ```
 

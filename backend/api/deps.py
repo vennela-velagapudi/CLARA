@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from backend.core.config import AppSettings, get_app_settings
 from backend.db.session import create_session_factory
 from backend.llm.ollama_client import OllamaClient
+from backend.retrieval.embeddings import EmbeddingProvider, OllamaEmbeddingProvider
 
 
 def get_db_engine(request: Request) -> Engine:
@@ -33,3 +34,10 @@ def get_ollama_client(
 ) -> OllamaClient:
     """Provide a configured local OllamaClient instance."""
     return OllamaClient(settings=settings)
+
+
+def get_embedding_provider(
+    settings: AppSettings = Depends(get_app_settings),
+) -> EmbeddingProvider:
+    """Provide a configured local-only EmbeddingProvider (Ollama nomic-embed-text)."""
+    return OllamaEmbeddingProvider(settings=settings)

@@ -7,10 +7,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path
 from sqlalchemy.orm import Session
 
-from backend.api.deps import get_db_session_dep, get_ollama_client
+from backend.api.deps import get_db_session_dep, get_embedding_provider, get_ollama_client
 from backend.core.config import AppSettings, get_app_settings
 from backend.core.security import require_clinical_access
 from backend.llm.ollama_client import OllamaClient
+from backend.retrieval.embeddings import EmbeddingProvider
 from backend.schemas.chat import (
     PatientChatClearResponse,
     PatientChatHistoryResponse,
@@ -54,8 +55,14 @@ def post_patient_chat_message(
     session: Session = Depends(get_db_session_dep),
     settings: AppSettings = Depends(get_app_settings),
     ollama: OllamaClient = Depends(get_ollama_client),
+    embedding_provider: EmbeddingProvider = Depends(get_embedding_provider),
 ) -> PatientChatTurnResponse:
-    service = PatientChatService(session, settings=settings, ollama_client=ollama)
+    service = PatientChatService(
+        session,
+        settings=settings,
+        ollama_client=ollama,
+        embedding_provider=embedding_provider,
+    )
     return service.send_message(subject_id, payload)
 
 

@@ -8,10 +8,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy.orm import Session
 
-from backend.api.deps import get_db_session_dep, get_ollama_client
+from backend.api.deps import get_db_session_dep, get_embedding_provider, get_ollama_client
 from backend.core.config import AppSettings, get_app_settings
 from backend.core.security import require_clinical_access
 from backend.llm.ollama_client import OllamaClient
+from backend.retrieval.embeddings import EmbeddingProvider
 from backend.schemas.clinical import LabEventItem
 from backend.schemas.common import PaginatedResponse
 from backend.schemas.intelligence import (
@@ -161,7 +162,7 @@ def get_lab_test_trend(
 @router.post(
     "/{subject_id}/ask",
     response_model=ClinicianAnswerResponse,
-    summary="Answer a clinician question strictly from patient-scoped structured PostgreSQL evidence",
+    summary="Answer a clinician question strictly from patient-scoped hybrid SQL + pgvector evidence",
 )
 def ask_patient_question(
     subject_id: SubjectIdParam,
@@ -169,6 +170,12 @@ def ask_patient_question(
     session: Session = Depends(get_db_session_dep),
     settings: AppSettings = Depends(get_app_settings),
     ollama: OllamaClient = Depends(get_ollama_client),
+    embedding_provider: EmbeddingProvider = Depends(get_embedding_provider),
 ) -> ClinicianAnswerResponse:
-    service = ClinicianQAService(session, settings=settings, ollama_client=ollama)
+    service = ClinicianQAService(
+        session,
+        settings=settings,
+        ollama_client=ollama,
+        embedding_provider=embedding_provider,
+    )
     return service.answer_question(subject_id, payload)

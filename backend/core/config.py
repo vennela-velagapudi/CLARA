@@ -51,9 +51,22 @@ class AppSettings(BaseSettings):
         alias="ENABLE_DETERMINISTIC_FALLBACK",
     )
 
-    # Local embedding configuration (pgvector currently not installed on Windows PG 16)
+    # Local embedding configuration
     embedding_provider: str = Field(default="ollama", alias="EMBEDDING_PROVIDER")
     embedding_dimension: int = Field(default=768, alias="EMBEDDING_DIMENSION")
+
+    # Phase 4C Hybrid SQL + Vector Retrieval fusion weights, thresholds, and limits
+    hybrid_sql_weight: float = Field(default=0.65, alias="HYBRID_SQL_WEIGHT")
+    hybrid_vector_weight: float = Field(default=0.35, alias="HYBRID_VECTOR_WEIGHT")
+    hybrid_overlap_bonus: float = Field(default=0.10, alias="HYBRID_OVERLAP_BONUS")
+    hybrid_vector_similarity_threshold: float = Field(
+        default=0.35,
+        alias="HYBRID_VECTOR_SIMILARITY_THRESHOLD",
+    )
+    hybrid_default_sql_limit: int = Field(default=12, alias="HYBRID_DEFAULT_SQL_LIMIT")
+    hybrid_default_vector_top_k: int = Field(default=10, alias="HYBRID_DEFAULT_VECTOR_TOP_K")
+    hybrid_max_fused_items: int = Field(default=24, alias="HYBRID_MAX_FUSED_ITEMS")
+    hybrid_max_context_chars: int = Field(default=10000, alias="HYBRID_MAX_CONTEXT_CHARS")
 
     # Authentication foundation (disabled by default for local dev; enforces Bearer/X-API-Key when enabled)
     api_auth_enabled: bool = Field(default=False, alias="API_AUTH_ENABLED")

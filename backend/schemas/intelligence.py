@@ -11,7 +11,7 @@ Covers:
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -191,6 +191,10 @@ class ClinicianQuestionRequest(BaseModel):
         default=True,
         description="Use local Ollama synthesis when available (falls back deterministically on error).",
     )
+    retrieval_mode: Literal["auto", "sql", "vector", "hybrid"] = Field(
+        default="auto",
+        description="Retrieval strategy: 'auto' (query-routed SQL vs hybrid), 'sql', 'vector', or 'hybrid'.",
+    )
 
     @field_validator("question")
     @classmethod
@@ -229,3 +233,7 @@ class ClinicianAnswerResponse(BaseModel):
     cited_references: list[str] = Field(default_factory=list)
     evidence: list[EvidenceItem] = Field(default_factory=list)
     dataset_limitations: list[str] = Field(default_factory=list)
+    retrieval_metadata: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional Phase 4C hybrid retrieval diagnostics (mode, intent, counts, timings, fallback).",
+    )

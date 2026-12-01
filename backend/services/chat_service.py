@@ -15,6 +15,7 @@ from backend.core.logging import get_logger
 from backend.db.models import PatientChatMessage
 from backend.llm.ollama_client import OllamaClient
 from backend.retrieval.chat_repository import PatientChatRepository
+from backend.retrieval.embeddings import EmbeddingProvider
 from backend.schemas.chat import (
     PatientChatClearResponse,
     PatientChatHistoryResponse,
@@ -60,6 +61,7 @@ class PatientChatService:
         *,
         settings: AppSettings | None = None,
         ollama_client: OllamaClient | None = None,
+        embedding_provider: EmbeddingProvider | None = None,
     ) -> None:
         self.settings = settings or get_app_settings()
         self.chat_repo = PatientChatRepository(session)
@@ -67,6 +69,7 @@ class PatientChatService:
             session,
             settings=self.settings,
             ollama_client=ollama_client,
+            embedding_provider=embedding_provider,
         )
 
     def get_history(self, subject_id: int) -> PatientChatHistoryResponse:
