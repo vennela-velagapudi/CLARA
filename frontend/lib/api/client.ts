@@ -1,21 +1,39 @@
 /**
  * Centralized, strictly typed HTTP API client for CLARA FastAPI backend.
- * Reads NEXT_PUBLIC_API_BASE_URL from environment configuration (never hardcodes secrets).
+ *
+ * Phase 6D Security Contract:
+ * - Short-lived Bearer access token and double-submit CSRF token are held in memory ONLY
+ *   (NEVER stored in localStorage or sessionStorage).
+ * - Refresh tokens are managed exclusively via backend `HttpOnly` cookies (`credentials: "include"`).
+ * - Implements single-flight refresh so concurrent HTTP 401 responses trigger at most one
+ *   `POST /api/v1/auth/refresh` request, and retries eligible requests at most once.
+ * - Never auto-retries login, logout, or refresh endpoints.
  */
 
 import type {
+  AdminAssignmentActionResponse,
+  AdminCreateAssignmentRequest,
+  AdminCreateUserRequest,
+  AdminRevokeSessionsResponse,
+  AdminUpdateUserRequest,
+  AdminUserActionResponse,
+  AdminUserResponse,
   AdmissionItem,
   AppHealthResponse,
+  AuthSessionResponse,
+  AuthenticatedUser,
   ClinicianAnswerResponse,
   ClinicianQuestionRequest,
   DatabaseHealthResponse,
   DiagnosisItem,
+  DoctorPatientAssignmentResponse,
   HandoffSummaryResponse,
   LLMHealthResponse,
   LabCatalogItem,
   LabEventItem,
   LabRecentItem,
   LabTestTrendResponse,
+  LogoutResponse,
   MedicationItem,
   PaginatedResponse,
   PatientChatClearResponse,
@@ -25,8 +43,86 @@ import type {
   PatientDetailResponse,
   PatientSummaryItem,
   ProcedureItem,
+  SecurityAccountOverviewResponse,
   TimelineEventItem,
 } from "@/lib/types/api";
+
+const CSRF_COOKIE_NAME = "clara_csrf_token";
+
+let inMemoryAccessToken: string | null = null;
+let inMemoryCsrfToken: string | null = null;
+let inFlightRefreshPromise: Promise<AuthSessionResponse | null> | null = null;
+let authRefreshHandler: (() => Promise<boolean>) | null = null;
+let authSessionExpiredHandler: ((reason?: string) => void) | null = null;
+
+export function getInMemoryAccessToken(): string | null {
+  return inMemoryAccessToken;
+}
+
+export function setInMemoryAuthTokens(
+  accessToken: string | null,
+  csrfToken?: string | null,
+): void {
+  inMemoryAccessToken = accessToken;
+  if (csrfToken !== undefined) {
+    inMemoryCsrfToken = csrfToken;
+  }
+}
+
+export function clearInMemoryAuthTokens(): void {
+  inMemoryAccessToken = null;
+  inMemoryCsrfToken = null;
+}
+
+export function configureAuthHandlers(handlers: {
+  onRefresh: (() => Promise<boolean>) | null;
+  onSessionExpired: ((reason?: string) => void) | null;
+}): void {
+  authRefreshHandler = handlers.onRefresh;
+  authSessionExpiredHandler = handlers.onSessionExpired;
+}
+
+function readCsrfCookie(): string | null {
+  if (typeof document === "undefined" || !document.cookie) {
+    return null;
+  }
+  const cookies = document.cookie.split(";");
+  for (const raw of cookies) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith(`${CSRF_COOKIE_NAME}=`)) {
+      return decodeURIComponent(trimmed.slice(CSRF_COOKIE_NAME.length + 1));
+    }
+  }
+  return null;
+}
+
+function getEffectiveCsrfToken(): string | null {
+  return inMemoryCsrfToken || readCsrfCookie();
+}
+
+function isNoRetryPath(path: string): boolean {
+  const cleanPath = path.split("?")[0];
+  return (
+    cleanPath === "/api/v1/auth/login" ||
+    cleanPath === "/api/v1/auth/refresh" ||
+    cleanPath === "/api/v1/auth/logout" ||
+    cleanPath === "/api/v1/auth/logout-all" ||
+    cleanPath === "/health" ||
+    cleanPath.startsWith("/api/v1/health/")
+  );
+}
+
+function requiresCsrfHeader(path: string, method?: string): boolean {
+  if (!method || method.toUpperCase() === "GET" || method.toUpperCase() === "HEAD") {
+    return false;
+  }
+  const cleanPath = path.split("?")[0];
+  return (
+    cleanPath === "/api/v1/auth/refresh" ||
+    cleanPath === "/api/v1/auth/logout" ||
+    cleanPath === "/api/v1/auth/logout-all"
+  );
+}
 
 export class ApiError extends Error {
   public readonly status: number;
@@ -69,18 +165,47 @@ function buildQuery(params: Record<string, string | number | boolean | null | un
   return qs ? `?${qs}` : "";
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+interface RequestOptions {
+  skipAuthHeader?: boolean;
+  skipRefreshRetry?: boolean;
+}
+
+async function requestJson<T>(
+  path: string,
+  init?: RequestInit,
+  options?: RequestOptions,
+): Promise<T> {
   const url = `${getApiBaseUrl()}${path}`;
   let response: Response;
+
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    ...(init?.body ? { "Content-Type": "application/json" } : {}),
+  };
+
+  if (init?.headers) {
+    const incoming = new Headers(init.headers);
+    incoming.forEach((value, key) => {
+      headers[key] = value;
+    });
+  }
+
+  if (!options?.skipAuthHeader && inMemoryAccessToken && !headers.Authorization) {
+    headers.Authorization = `Bearer ${inMemoryAccessToken}`;
+  }
+
+  if (requiresCsrfHeader(path, init?.method)) {
+    const csrf = getEffectiveCsrfToken();
+    if (csrf && !headers["X-CSRF-Token"]) {
+      headers["X-CSRF-Token"] = csrf;
+    }
+  }
 
   try {
     response = await fetch(url, {
       ...init,
-      headers: {
-        Accept: "application/json",
-        ...(init?.body ? { "Content-Type": "application/json" } : {}),
-        ...(init?.headers ?? {}),
-      },
+      credentials: "include",
+      headers,
       cache: "no-store",
     });
   } catch {
@@ -89,6 +214,24 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       0,
       "network_error",
     );
+  }
+
+  // Handle expired access token with single-flight refresh + at most ONE retry
+  if (
+    response.status === 401 &&
+    !options?.skipRefreshRetry &&
+    !isNoRetryPath(path) &&
+    authRefreshHandler !== null
+  ) {
+    const refreshed = await authRefreshHandler();
+    if (refreshed) {
+      return requestJson<T>(path, init, { ...options, skipRefreshRetry: true });
+    }
+    clearInMemoryAuthTokens();
+    authSessionExpiredHandler?.("Your session expired or was revoked. Please sign in again.");
+  } else if (response.status === 401 && options?.skipRefreshRetry && !isNoRetryPath(path)) {
+    clearInMemoryAuthTokens();
+    authSessionExpiredHandler?.("Your session is no longer active. Please sign in again.");
   }
 
   let body: unknown = null;
@@ -106,13 +249,19 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const baseDetail =
       errObj && typeof errObj.detail === "string"
         ? errObj.detail
-        : response.status === 404
-          ? "The requested resource was not found."
-          : response.status === 422
-            ? "One or more request parameters are invalid."
-            : response.status >= 500
-              ? "The CLARA backend reported a server error."
-              : `Request failed with HTTP ${response.status}.`;
+        : response.status === 401
+          ? "Authentication required. Please sign in."
+          : response.status === 403
+            ? "You do not have permission to access this resource."
+            : response.status === 404
+              ? "The requested resource was not found."
+              : response.status === 422
+                ? "One or more request parameters are invalid."
+                : response.status === 423
+                  ? "This account is temporarily locked due to repeated failed sign-in attempts."
+                  : response.status >= 500
+                    ? "The CLARA backend reported a server error."
+                    : `Request failed with HTTP ${response.status}.`;
     const devDetail = errObj && typeof errObj.dev_detail === "string" ? errObj.dev_detail : null;
     const hint = errObj && typeof errObj.hint === "string" ? errObj.hint : null;
     const isDev = process.env.NODE_ENV !== "production";
@@ -125,6 +274,198 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   return body as T;
+}
+
+// --- Phase 6A & 6D Clinician Authentication ---
+
+export async function loginClinician(
+  email: string,
+  password: string,
+): Promise<AuthSessionResponse> {
+  const data = await requestJson<AuthSessionResponse>(
+    "/api/v1/auth/login",
+    {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    },
+    { skipAuthHeader: true, skipRefreshRetry: true },
+  );
+  setInMemoryAuthTokens(data.access_token, data.csrf_token);
+  return data;
+}
+
+/**
+ * Single-flight refresh backed by the HttpOnly refresh cookie + X-CSRF-Token header.
+ * Simultaneous callers share the exact same in-flight refresh promise.
+ */
+export function refreshAuthSession(): Promise<AuthSessionResponse | null> {
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise;
+  }
+
+  inFlightRefreshPromise = (async () => {
+    try {
+      const data = await requestJson<AuthSessionResponse>(
+        "/api/v1/auth/refresh",
+        { method: "POST" },
+        { skipAuthHeader: true, skipRefreshRetry: true },
+      );
+      setInMemoryAuthTokens(data.access_token, data.csrf_token);
+      return data;
+    } catch {
+      clearInMemoryAuthTokens();
+      return null;
+    } finally {
+      inFlightRefreshPromise = null;
+    }
+  })();
+
+  return inFlightRefreshPromise;
+}
+
+export async function logoutClinician(): Promise<LogoutResponse | null> {
+  try {
+    return await requestJson<LogoutResponse>(
+      "/api/v1/auth/logout",
+      { method: "POST" },
+      { skipRefreshRetry: true },
+    );
+  } finally {
+    clearInMemoryAuthTokens();
+  }
+}
+
+export async function logoutAllClinicianSessions(): Promise<LogoutResponse | null> {
+  try {
+    return await requestJson<LogoutResponse>(
+      "/api/v1/auth/logout-all",
+      { method: "POST" },
+      { skipRefreshRetry: true },
+    );
+  } finally {
+    clearInMemoryAuthTokens();
+  }
+}
+
+export function getCurrentClinicianProfile(): Promise<AuthenticatedUser> {
+  return requestJson<AuthenticatedUser>("/api/v1/auth/me");
+}
+
+export function changeClinicianPassword(payload: {
+  current_password: string;
+  new_password: string;
+}): Promise<{ status: string; revoked_other_sessions: number; detail: string }> {
+  return requestJson("/api/v1/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+// --- Phase 6B & 6C Admin Account, Assignment & Security Metadata ---
+
+export function getAdminOverview(): Promise<SecurityAccountOverviewResponse> {
+  return requestJson<SecurityAccountOverviewResponse>("/api/v1/admin/overview");
+}
+
+export function getSecurityOverview(): Promise<SecurityAccountOverviewResponse> {
+  return requestJson<SecurityAccountOverviewResponse>("/api/v1/security/overview");
+}
+
+export function listAdminUsers(params?: {
+  limit?: number;
+  offset?: number;
+  role?: string | null;
+  is_active?: boolean | null;
+  department?: string | null;
+  search?: string | null;
+}): Promise<PaginatedResponse<AdminUserResponse>> {
+  const qs = buildQuery({
+    limit: params?.limit ?? 20,
+    offset: params?.offset ?? 0,
+    role: params?.role ?? undefined,
+    is_active: params?.is_active ?? undefined,
+    department: params?.department ?? undefined,
+    search: params?.search ?? undefined,
+  });
+  return requestJson<PaginatedResponse<AdminUserResponse>>(`/api/v1/admin/users${qs}`);
+}
+
+export function createAdminUser(payload: AdminCreateUserRequest): Promise<AdminUserResponse> {
+  return requestJson<AdminUserResponse>("/api/v1/admin/users", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAdminUser(
+  userId: number,
+  payload: AdminUpdateUserRequest,
+): Promise<AdminUserResponse> {
+  return requestJson<AdminUserResponse>(`/api/v1/admin/users/${userId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function activateAdminUser(userId: number): Promise<AdminUserActionResponse> {
+  return requestJson<AdminUserActionResponse>(`/api/v1/admin/users/${userId}/activate`, {
+    method: "POST",
+  });
+}
+
+export function deactivateAdminUser(userId: number): Promise<AdminUserActionResponse> {
+  return requestJson<AdminUserActionResponse>(`/api/v1/admin/users/${userId}/deactivate`, {
+    method: "POST",
+  });
+}
+
+export function revokeAdminUserSessions(userId: number): Promise<AdminRevokeSessionsResponse> {
+  return requestJson<AdminRevokeSessionsResponse>(`/api/v1/admin/users/${userId}/revoke-sessions`, {
+    method: "POST",
+  });
+}
+
+export function listAdminAssignments(params?: {
+  limit?: number;
+  offset?: number;
+  doctor_user_id?: number | null;
+  subject_id?: number | null;
+  is_active?: boolean | null;
+}): Promise<PaginatedResponse<DoctorPatientAssignmentResponse>> {
+  const qs = buildQuery({
+    limit: params?.limit ?? 50,
+    offset: params?.offset ?? 0,
+    doctor_user_id: params?.doctor_user_id ?? undefined,
+    subject_id: params?.subject_id ?? undefined,
+    is_active: params?.is_active ?? undefined,
+  });
+  return requestJson<PaginatedResponse<DoctorPatientAssignmentResponse>>(
+    `/api/v1/admin/assignments${qs}`,
+  );
+}
+
+export function createAdminAssignment(
+  payload: AdminCreateAssignmentRequest,
+): Promise<DoctorPatientAssignmentResponse> {
+  return requestJson<DoctorPatientAssignmentResponse>("/api/v1/admin/assignments", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function revokeAdminAssignment(assignmentId: number): Promise<AdminAssignmentActionResponse> {
+  return requestJson<AdminAssignmentActionResponse>(`/api/v1/admin/assignments/${assignmentId}`, {
+    method: "DELETE",
+  });
+}
+
+export function restoreAdminAssignment(
+  assignmentId: number,
+): Promise<AdminAssignmentActionResponse> {
+  return requestJson<AdminAssignmentActionResponse>(
+    `/api/v1/admin/assignments/${assignmentId}/restore`,
+    { method: "POST" },
+  );
 }
 
 // --- Health ---
@@ -325,7 +666,7 @@ export function askPatientQuestion(
   });
 }
 
-// --- Phase 3D Patient-Specific Persistent Chatbot ---
+// --- Phase 3D + 6C Clinician-Owned Patient-Specific Persistent Chatbot ---
 
 export function getPatientChatHistory(subjectId: number): Promise<PatientChatHistoryResponse> {
   return requestJson<PatientChatHistoryResponse>(`/api/v1/patients/${subjectId}/chat/history`);

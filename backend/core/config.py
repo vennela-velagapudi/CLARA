@@ -102,12 +102,35 @@ class AppSettings(BaseSettings):
         alias="AUTH_LOCKOUT_MINUTES",
     )
 
+    # Phase 6D HttpOnly refresh cookie & double-submit CSRF settings
+    auth_refresh_cookie_name: str = Field(
+        default="clara_refresh_token",
+        alias="AUTH_REFRESH_COOKIE_NAME",
+    )
+    auth_csrf_cookie_name: str = Field(
+        default="clara_csrf_token",
+        alias="AUTH_CSRF_COOKIE_NAME",
+    )
+    auth_cookie_path: str = Field(
+        default="/api/v1/auth",
+        alias="AUTH_COOKIE_PATH",
+    )
+    auth_cookie_samesite: str = Field(
+        default="lax",
+        alias="AUTH_COOKIE_SAMESITE",
+    )
+    auth_cookie_secure: bool | None = Field(
+        default=None,
+        alias="AUTH_COOKIE_SECURE",
+    )
+
     # Strict privacy guardrails
     allow_external_llm: bool = Field(default=False, alias="ALLOW_EXTERNAL_LLM")
     log_clinical_content: bool = Field(default=False, alias="LOG_CLINICAL_CONTENT")
 
     _ALLOWED_DEV_ENVS: tuple[str, ...] = ("development", "dev", "local", "test")
     _ALLOWED_JWT_ALGS: tuple[str, ...] = ("HS256", "HS384", "HS512")
+    _ALLOWED_SAMESITE: tuple[str, ...] = ("lax", "strict", "none")
     _PLACEHOLDER_SECRET_MARKERS: tuple[str, ...] = (
         "change_me",
         "changeme",
@@ -124,6 +147,16 @@ class AppSettings(BaseSettings):
         return self.app_env.strip().lower() in self._ALLOWED_DEV_ENVS
 
     @property
+    def effective_cookie_secure(self) -> bool:
+        if self.auth_cookie_secure is not None:
+            return self.auth_cookie_secure
+        return not self.is_local_dev_env
+
+    @property
+    def effective_cookie_samesite(self) -> str:
+        return self.auth_cookie_samesite.strip().lower()
+
+    @property
     def has_valid_jwt_secret(self) -> bool:
         secret = self.jwt_secret_key.strip()
         if len(secret) < 32:
@@ -132,11 +165,22 @@ class AppSettings(BaseSettings):
         return not any(marker in lowered for marker in self._PLACEHOLDER_SECRET_MARKERS)
 
     def validate_security_posture(self) -> None:
-        """Fail closed at startup on insecure production or JWT algorithm configuration."""
+        """Fail closed at startup on insecure production, cookie, CORS, or JWT configuration."""
         if self.jwt_algorithm not in self._ALLOWED_JWT_ALGS:
             raise RuntimeError(
                 f"Unsupported JWT_ALGORITHM '{self.jwt_algorithm}'. "
                 f"Allowed algorithms: {', '.join(self._ALLOWED_JWT_ALGS)}."
+            )
+
+        if self.effective_cookie_samesite not in self._ALLOWED_SAMESITE:
+            raise RuntimeError(
+                f"Unsupported AUTH_COOKIE_SAMESITE '{self.auth_cookie_samesite}'. "
+                f"Allowed values: {', '.join(self._ALLOWED_SAMESITE)}."
+            )
+
+        if "*" in self.cors_origins:
+            raise RuntimeError(
+                "Wildcard '*' is forbidden in CORS_ORIGINS when credentialed cookies are enabled."
             )
 
         if not self.is_local_dev_env:
@@ -150,10 +194,15 @@ class AppSettings(BaseSettings):
                     "Refusing to start CLARA in a non-development environment without a "
                     "strong JWT_SECRET_KEY (at least 32 non-placeholder characters)."
                 )
+            if not self.effective_cookie_secure:
+                raise RuntimeError(
+                    "Refusing to start CLARA in a non-development environment with "
+                    "AUTH_COOKIE_SECURE=false. Refresh cookies must require HTTPS in production."
+                )
 
     @property
     def cors_origins(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins_raw.split(",") if o.strip()]
+        return [o.strip().rstrip("/") for o in self.cors_origins_raw.split(",") if o.strip()]
 
     def safe_public_config(self) -> dict[str, Any]:
         """Return non-sensitive runtime configuration (zero secrets/tokens)."""

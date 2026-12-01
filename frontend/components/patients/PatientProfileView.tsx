@@ -13,9 +13,11 @@ import {
   HeartPulse,
   MessageSquareText,
   Pill,
+  ShieldAlert,
   Stethoscope,
 } from "lucide-react";
 import { ApiError, getPatientAdmissions, getPatientDetail } from "@/lib/api/client";
+import { useOptionalAuth } from "@/lib/auth/auth-context";
 import type { AdmissionItem, PatientDetailResponse } from "@/lib/types/api";
 import {
   Badge,
@@ -29,10 +31,15 @@ import { PatientChatbotSection } from "@/components/clinical/PatientChatbotSecti
 import { formatDateOnly, formatDateTime } from "@/lib/utils/format";
 
 export function PatientProfileView({ subjectId }: { subjectId: number }) {
+  const auth = useOptionalAuth();
+  const activeUserId = auth?.user?.user_id ?? null;
+  const isAuditor = auth?.user?.role === "auditor";
+
   const [detail, setDetail] = useState<PatientDetailResponse | null>(null);
   const [admissions, setAdmissions] = useState<AdmissionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [accessDenied, setAccessDenied] = useState(false);
 
   const [reloadToken, setReloadToken] = useState(0);
 
@@ -46,11 +53,15 @@ export function PatientProfileView({ subjectId }: { subjectId: number }) {
       if (cancelled) return;
       if (!Number.isInteger(subjectId) || subjectId <= 0) {
         setError("Invalid patient subject_id.");
+        setAccessDenied(false);
         setLoading(false);
         return;
       }
       setLoading(true);
       setError(null);
+      setAccessDenied(false);
+      setDetail(null);
+      setAdmissions([]);
       try {
         const [det, admRes] = await Promise.all([
           getPatientDetail(subjectId),
@@ -61,11 +72,19 @@ export function PatientProfileView({ subjectId }: { subjectId: number }) {
         setAdmissions(admRes.items);
       } catch (err) {
         if (cancelled) return;
-        setError(
-          err instanceof ApiError
-            ? err.message
-            : "Unable to load patient profile from the CLARA backend.",
-        );
+        if (err instanceof ApiError && err.status === 403) {
+          setAccessDenied(true);
+          setError(
+            err.message ||
+              "You are not authorized to access this patient record, or your assignment was revoked.",
+          );
+        } else {
+          setError(
+            err instanceof ApiError
+              ? err.message
+              : "Unable to load patient profile from the CLARA backend.",
+          );
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -73,13 +92,39 @@ export function PatientProfileView({ subjectId }: { subjectId: number }) {
     return () => {
       cancelled = true;
     };
-  }, [subjectId, reloadToken]);
+  }, [subjectId, activeUserId, reloadToken]);
 
   if (loading) {
     return (
       <div className="space-y-4">
         <PageHeader title={`Patient ${subjectId}`} description="Loading longitudinal clinical profile..." />
         <LoadingSkeleton rows={5} />
+      </div>
+    );
+  }
+
+  if (accessDenied) {
+    return (
+      <div className="space-y-4">
+        <PageHeader title={`Patient ${subjectId}`} />
+        <Card className="border-rose-200 bg-rose-50/70 p-6">
+          <div className="flex items-start gap-3">
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" />
+            <div className="space-y-2">
+              <h2 className="text-base font-semibold text-rose-900">Patient Access Denied</h2>
+              <p className="text-sm text-rose-800">
+                {error ??
+                  "You are not assigned to this patient, or your assignment has been revoked."}
+              </p>
+              <Link
+                href="/patients"
+                className="inline-flex items-center rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-900 hover:bg-rose-100"
+              >
+                Return to Authorized Patients
+              </Link>
+            </div>
+          </div>
+        </Card>
       </div>
     );
   }
@@ -112,18 +157,22 @@ export function PatientProfileView({ subjectId }: { subjectId: number }) {
       href: `/patients/${detail.subject_id}/labs`,
       icon: <Activity className="h-5 w-5" />,
     },
-    {
-      title: "Handoff Summary",
-      desc: "Structured physician handoff brief separating database facts, LLM synthesis, and missing data.",
-      href: `/patients/${detail.subject_id}/handoff`,
-      icon: <ClipboardList className="h-5 w-5" />,
-    },
-    {
-      title: "Clinical Assistant",
-      desc: "Ask patient-scoped clinical questions grounded strictly in PostgreSQL records with citations.",
-      href: `/patients/${detail.subject_id}/assistant`,
-      icon: <MessageSquareText className="h-5 w-5" />,
-    },
+    ...(isAuditor
+      ? []
+      : [
+          {
+            title: "Handoff Summary",
+            desc: "Structured physician handoff brief separating database facts, LLM synthesis, and missing data.",
+            href: `/patients/${detail.subject_id}/handoff`,
+            icon: <ClipboardList className="h-5 w-5" />,
+          },
+          {
+            title: "Clinical Assistant",
+            desc: "Ask patient-scoped clinical questions grounded strictly in PostgreSQL records with citations.",
+            href: `/patients/${detail.subject_id}/assistant`,
+            icon: <MessageSquareText className="h-5 w-5" />,
+          },
+        ]),
   ];
 
   const domainTableRows = [
@@ -320,8 +369,18 @@ export function PatientProfileView({ subjectId }: { subjectId: number }) {
         )}
       </Card>
 
-      {/* Dedicated Patient-Specific Chatbot (Phase 3D) */}
-      <PatientChatbotSection key={detail.subject_id} subjectId={detail.subject_id} />
+      {/* Dedicated Clinician-Owned Patient-Specific Chatbot (Phases 3D & 6C; hidden for read-only auditors) */}
+      {!isAuditor ? (
+        <PatientChatbotSection
+          key={`${activeUserId ?? "local"}-${detail.subject_id}`}
+          subjectId={detail.subject_id}
+        />
+      ) : (
+        <Card className="p-4 text-xs text-clinical-muted">
+          Read-only auditor view: clinical summary generation and patient chatbot interactions are
+          restricted to authorized doctors and administrators.
+        </Card>
+      )}
     </div>
   );
 }

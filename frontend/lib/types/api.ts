@@ -409,6 +409,102 @@ export interface PatientChatTurnResponse {
 export interface PatientChatClearResponse {
   session_id: number;
   subject_id: number;
+  owner_user_id?: number | null;
   cleared_messages_count: number;
   status: "cleared";
+}
+
+// --- Phase 6A–6D Clinician Authentication, RBAC & Admin Account/Assignment Types ---
+
+export type {
+  AuthenticatedUser,
+  AuthSessionResponse,
+  LogoutResponse,
+  UserRole,
+} from "@/lib/auth/types";
+
+export interface AdminUserResponse {
+  user_id: number;
+  email: string;
+  full_name: string;
+  role: "doctor" | "admin" | "auditor";
+  department: string | null;
+  is_active: boolean;
+  failed_login_attempts: number;
+  is_locked: boolean;
+  locked_until: string | null;
+  last_login_at: string | null;
+  password_changed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  active_sessions: number;
+}
+
+export interface AdminCreateUserRequest {
+  email: string;
+  full_name: string;
+  role: "doctor" | "admin" | "auditor";
+  department?: string | null;
+  password: string;
+  is_active?: boolean;
+}
+
+export interface AdminUpdateUserRequest {
+  full_name?: string;
+  role?: "doctor" | "admin" | "auditor";
+  department?: string | null;
+  unlock_account?: boolean;
+}
+
+export interface AdminUserActionResponse {
+  status: string;
+  detail: string;
+  revoked_sessions: number;
+  user: AdminUserResponse;
+}
+
+export interface AdminRevokeSessionsResponse {
+  status: string;
+  user_id: number;
+  revoked_sessions: number;
+  detail: string;
+}
+
+export interface DoctorPatientAssignmentResponse {
+  assignment_id: number;
+  doctor_user_id: number;
+  doctor_email: string;
+  doctor_full_name: string;
+  doctor_role: string;
+  subject_id: number;
+  assigned_by_user_id: number | null;
+  assigned_at: string;
+  revoked_at: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminCreateAssignmentRequest {
+  doctor_user_id: number;
+  subject_id: number;
+}
+
+export interface AdminAssignmentActionResponse {
+  status: string;
+  detail: string;
+  assignment: DoctorPatientAssignmentResponse;
+}
+
+export interface SecurityAccountOverviewResponse {
+  total_accounts: number;
+  active_accounts: number;
+  inactive_accounts: number;
+  locked_accounts: number;
+  accounts_by_role: Record<string, number>;
+  active_sessions: number;
+  auth_enabled: boolean;
+  jwt_configured: boolean;
+  rbac_enforced: boolean;
+  patient_assignment_enforced: boolean;
 }

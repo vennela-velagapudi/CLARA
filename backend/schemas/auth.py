@@ -1,4 +1,4 @@
-"""Pydantic v2 request and response contracts for Phase 6A clinician authentication."""
+"""Pydantic v2 request and response contracts for Phase 6A + 6D clinician authentication."""
 
 from __future__ import annotations
 
@@ -12,17 +12,6 @@ class LoginRequest(BaseModel):
 
     email: EmailStr = Field(..., description="Clinician account email address.")
     password: str = Field(..., min_length=1, max_length=128, description="Account password.")
-
-
-class RefreshTokenRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    refresh_token: str = Field(
-        ...,
-        min_length=20,
-        max_length=256,
-        description="Opaque refresh token issued during login or a prior rotation.",
-    )
 
 
 class ChangePasswordRequest(BaseModel):
@@ -47,14 +36,24 @@ class AuthenticatedUserResponse(BaseModel):
 
 
 class TokenPairResponse(BaseModel):
-    """Issued short-lived Bearer JWT access token + single-use opaque refresh token."""
+    """Issued short-lived Bearer JWT access token + CSRF token.
+
+    Phase 6D security contract:
+    - The opaque refresh token is NEVER exposed in the JSON body; it is transmitted
+      exclusively via an `HttpOnly` cookie scoped to `/api/v1/auth`.
+    - `csrf_token` matches the double-submit CSRF cookie and must be echoed in the
+      `X-CSRF-Token` header on cookie-authenticated refresh/logout calls.
+    """
 
     access_token: str
-    refresh_token: str
     token_type: str = "bearer"
     expires_in: int = Field(..., description="Access token lifetime in seconds.")
-    refresh_expires_in: int = Field(..., description="Refresh token lifetime in seconds.")
+    refresh_expires_in: int = Field(..., description="Refresh cookie lifetime in seconds.")
     session_id: str
+    csrf_token: str = Field(
+        ...,
+        description="Double-submit CSRF token matching the CSRF cookie for refresh/logout calls.",
+    )
     user: AuthenticatedUserResponse
 
 

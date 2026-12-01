@@ -1,4 +1,4 @@
-# CLARA — API Documentation (Phases 3A–6C)
+# CLARA — API Documentation (Phases 3A–6D)
 
 Base URL (local development): `http://127.0.0.1:8000`
 
@@ -32,25 +32,28 @@ Reports aggregate Phase 4B clinical embedding coverage across all 10 supported s
 
 ---
 
-## 2B. Clinician Authentication & Session Endpoints (`/api/v1/auth` — Phase 6A)
+## 2B. Clinician Authentication & Session Endpoints (`/api/v1/auth` — Phases 6A & 6D)
 
 All `/api/v1/auth/*` responses set `Cache-Control: no-store` and `Pragma: no-cache`. Endpoints marked **Bearer JWT Required** enforce `get_current_user` (valid signed access JWT + active non-revoked `auth_sessions` row + active `users.is_active=true`) regardless of `API_AUTH_ENABLED`.
 
+**Phase 6D HttpOnly Cookie & CSRF Contract:**
+- `POST /api/v1/auth/login` and `POST /api/v1/auth/refresh` return `access_token` and `csrf_token` in JSON; the opaque refresh token is **never** returned in JSON and is transmitted exclusively via the `clara_refresh_token` `HttpOnly` cookie (`Path=/api/v1/auth`, `SameSite=Lax`, `Secure=true` in production / `false` in local HTTP dev).
+- A companion double-submit CSRF cookie (`clara_csrf_token`, `HttpOnly=false`, `Path=/`, `SameSite=Lax`) is set alongside `clara_refresh_token`.
+- Cookie-authenticated calls (`POST /refresh`, `POST /logout`, `POST /logout-all`) validate `Origin`/`Referer` against explicit `CORS_ORIGINS` and require a constant-time match between `clara_csrf_token` cookie and `X-CSRF-Token` header (`403` on mismatch/missing).
+
 | Method & Path | Auth Required | Request / Purpose |
 | :--- | :--- | :--- |
-| `POST /api/v1/auth/login` | Public | Body: `{"email", "password"}`. Verifies Argon2id hash, tracks failed attempts/lockout (`423` on lockout, generic `401` on wrong password/unknown/inactive account), creates an `auth_sessions` family, and returns `access_token`, `refresh_token`, `session_id`, and non-sensitive `user` profile. |
-| `POST /api/v1/auth/refresh` | Refresh Token | Body: `{"refresh_token"}`. Rotates single-use refresh token (stores SHA-256 hash only) and revokes the predecessor. Presenting any previously rotated/revoked token immediately revokes the entire `token_family_id` (`401`). |
-| `POST /api/v1/auth/logout` | Bearer JWT | Revokes the caller's current `session_id`, immediately invalidating both the access JWT and refresh token. |
-| `POST /api/v1/auth/logout-all` | Bearer JWT | Revokes all active sessions belonging to the authenticated clinician. |
+| `POST /api/v1/auth/login` | Public (+ Origin check) | Body: `{"email", "password"}`. Verifies Argon2id hash, tracks failed attempts/lockout (`423` on lockout, generic `401` on wrong password/unknown/inactive account), creates an `auth_sessions` family, sets `clara_refresh_token` (`HttpOnly`) + `clara_csrf_token` cookies, and returns `access_token`, `csrf_token`, `session_id`, and non-sensitive `user` profile. |
+| `POST /api/v1/auth/refresh` | HttpOnly Refresh Cookie + `X-CSRF-Token` | Reads `clara_refresh_token` from cookie, validates Origin/Referer and double-submit CSRF (`403`), rotates single-use refresh token (SHA-256 hashed in DB), and sets rotated cookies. Replaying any previously rotated/revoked cookie immediately revokes the entire `token_family_id` (`401`) and clears cookies. |
+| `POST /api/v1/auth/logout` | Bearer JWT or Refresh Cookie (+ `X-CSRF-Token`) | Revokes the caller's current session and clears both `clara_refresh_token` and `clara_csrf_token` cookies. |
+| `POST /api/v1/auth/logout-all` | Bearer JWT (+ `X-CSRF-Token` when cookies present) | Revokes all active sessions belonging to the authenticated clinician and clears auth cookies. |
 | `GET /api/v1/auth/me` | Bearer JWT | Returns the authenticated clinician's non-sensitive account profile (`user_id`, `email`, `full_name`, `role`, `department`, `is_active`, timestamps). |
 | `POST /api/v1/auth/change-password` | Bearer JWT | Body: `{"current_password", "new_password"}`. Verifies current password, enforces strong password policy, re-hashes with Argon2id, and revokes all other active sessions for the account. |
 
-### Frontend Auth Integration Contract (Target for Phase 6D)
+### Frontend Auth Integration (Implemented in Phase 6D)
 
-- Send `Authorization: Bearer <access_token>` on all protected `/api/v1/*` requests when `API_AUTH_ENABLED=true`.
-- Keep short-lived access tokens strictly in memory (`frontend/lib/api/client.ts` will be upgraded in Phase 6D; never persist access tokens in `localStorage`).
-- On `401` responses, perform a single coalesced refresh attempt before clearing auth state and redirecting to `/login`.
-- Planned Phase 6D browser hardening: `HttpOnly`, `SameSite=Lax` refresh cookie transport with CORS `allow_credentials=True` for explicit frontend origins.
+- `frontend/lib/api/client.ts` keeps short-lived `access_token` and `csrf_token` strictly in memory (never `localStorage` or `sessionStorage`), sends `credentials: "include"`, attaches `Authorization: Bearer <access_token>` and `X-CSRF-Token`, coalesces concurrent `401` refreshes into a single `POST /api/v1/auth/refresh`, and retries eligible requests at most once.
+- `frontend/lib/auth/AuthProvider.tsx` attempts one safe startup refresh -> `GET /api/v1/auth/me`, clears all state on logout/expiry, and remounts protected pages cleanly across account switches.
 
 ---
 
@@ -67,7 +70,7 @@ CLARA enforces three clinician/staff roles loaded authoritatively from PostgreSQ
 | Admin account & assignment management (`/api/v1/admin/*`) | No (`403`) | Yes | No (`403`) |
 | Read-only security/account metadata (`GET /api/v1/security/overview`) | No (`403`) | Yes | Yes |
 
-> *Phase 6C Enforced:* `doctor` and `auditor` accounts require an active `doctor_patient_assignments` record for every patient-specific route, and `GET /api/v1/patients` applies the assignment filter in SQL prior to pagination and total counts. Frontend login UI and `HttpOnly` cookie/CSRF integration are **not yet implemented** (planned for Phase 6D).
+> *Phase 6C & 6D Enforced:* `doctor` and `auditor` accounts require an active `doctor_patient_assignments` record for every patient-specific route, `GET /api/v1/patients` applies the assignment filter in SQL prior to pagination and total counts, and the Next.js frontend enforces clinician login, protected routes, and role-aware navigation. Persistent audit logging (Phase 6E) and rate limiting / security response headers (Phase 6F) remain planned.
 
 All `/api/v1/admin/*` and `/api/v1/security/*` endpoints strictly require a verified Bearer JWT backed by an active database session (never bypassed in local dev) and emit `Cache-Control: no-store` and `Pragma: no-cache`.
 

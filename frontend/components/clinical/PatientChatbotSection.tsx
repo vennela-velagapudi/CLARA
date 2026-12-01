@@ -22,6 +22,7 @@ import {
   getPatientChatHistory,
   sendPatientChatMessage,
 } from "@/lib/api/client";
+import { useOptionalAuth } from "@/lib/auth/auth-context";
 import type { PatientChatMessageItem } from "@/lib/types/api";
 import { Badge, Card, ErrorState, LoadingSkeleton } from "@/components/ui/Primitives";
 import { EvidenceList } from "@/components/clinical/EvidenceList";
@@ -99,6 +100,8 @@ function ModeBadge({
 }
 
 export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
+  const auth = useOptionalAuth();
+  const activeUserId = auth?.user?.user_id ?? null;
   const [sessionId, setSessionId] = useState<number | null>(null);
   const [messages, setMessages] = useState<PatientChatMessageItem[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
@@ -130,6 +133,7 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
       setSendError(null);
       setLastFailedMessage(null);
       setConfirmClearOpen(false);
+      setInput("");
       setMessages([]);
       setSessionId(null);
 
@@ -143,7 +147,9 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
         if (cancelled) return;
         setHistoryError(
           err instanceof ApiError
-            ? err.message
+            ? err.status === 403
+              ? "Access to this patient's chat was denied or your patient assignment was revoked."
+              : err.message
             : "Unable to load this patient's chat conversation history.",
         );
       } finally {
@@ -153,7 +159,7 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
     return () => {
       cancelled = true;
     };
-  }, [subjectId, reloadToken]);
+  }, [subjectId, activeUserId, reloadToken]);
 
   useEffect(() => {
     if (messages.length > 0 && bottomRef.current && typeof bottomRef.current.scrollIntoView === "function") {

@@ -1,6 +1,6 @@
-# CLARA — Security, Privacy & Clinical Data Governance (Phases 0–6C)
+# CLARA — Security, Privacy & Clinical Data Governance (Phases 0–6D)
 
-This document summarizes the privacy, compliance, authentication, role-based access control, patient-level authorization, and chat ownership controls enforced across Phases 0–6C of CLARA.
+This document summarizes the privacy, compliance, authentication, role-based access control, patient-level authorization, chat ownership, and frontend session security controls enforced across Phases 0–6D of CLARA.
 
 ---
 
@@ -50,15 +50,13 @@ This document summarizes the privacy, compliance, authentication, role-based acc
   - **SQL-Scoped Patient Directory:** `GET /api/v1/patients` joins `doctor_patient_assignments` in SQL prior to total counts, gender filtering, and pagination so doctors and auditors never observe unassigned patients.
   - **Strict Request Schemas:** `ClinicianQuestionRequest`, `HybridRetrievalRequest`, and `PatientChatMessageRequest` set `extra="forbid"` so clients cannot inject `subject_id`, `session_id`, or `user_id` into request bodies.
   - **Per-User Chat Ownership & Legacy Safeguard:** `patient_chat_sessions` and `patient_chat_messages` enforce clinician ownership via `owner_user_id`, partial unique index `uq_patient_chat_sessions_owner_subject`, and composite foreign key `(session_id, subject_id, owner_user_id)`. Two doctors assigned to the same patient receive independent sessions and isolated histories; admins do not automatically inherit access to other clinicians' private chat sessions. All 9 pre-Phase-6C legacy sessions are preserved with `owner_user_id=NULL, is_legacy=true` and remain strictly unreachable through normal clinician endpoints.
-  - **Known Limitation Prior to Phase 6D:** Frontend clinician login UI, in-memory token context, and `HttpOnly` refresh cookie/CSRF integration are **not yet implemented** (planned for Phase 6D).
 
 ---
 
-## 4. Phase 6D Frontend Authentication Contract (Planned)
+## 4. Phase 6D Frontend Authentication & Cookie/CSRF Security (Implemented)
 
-Phase 6A establishes the backend authentication contract that `frontend/lib/api/client.ts` will integrate in Phase 6D:
-
-- **Access Token Storage:** Store the short-lived Bearer JWT strictly in memory (React context/module state)—never in `localStorage` or `sessionStorage`.
-- **Refresh Lifecycle (Phase 6D):** Move refresh-token transport for browser sessions to `HttpOnly`, `SameSite=Lax` (and `Secure` under HTTPS) cookies with `allow_credentials=True` on explicit CORS origins and CSRF double-submit/Origin verification for state-changing requests.
-- **Unauthorized Handling:** On `401` from any `/api/v1/*` call, attempt a single coalesced `POST /api/v1/auth/refresh`; if refresh fails (expired or family revoked), clear in-memory auth state and redirect to `/login`.
-- **Cache Control:** All `/api/v1/auth/*` responses emit `Cache-Control: no-store` and `Pragma: no-cache`.
+- **In-Memory Access Token Only:** `frontend/lib/api/client.ts` holds the short-lived Bearer JWT strictly in module/React memory—zero tokens are written to `localStorage` or `sessionStorage`.
+- **HttpOnly Refresh Cookie (`clara_refresh_token`):** Issued exclusively via `Set-Cookie` (`HttpOnly`, `Path=/api/v1/auth`, `SameSite=Lax`, `Secure=true` in production / `false` in local HTTP development) and never returned in JSON response bodies. Production startup fails closed if `AUTH_COOKIE_SECURE=false` or wildcard `*` appears in `CORS_ORIGINS`.
+- **Double-Submit CSRF & Origin/Referer Enforcement:** `POST /api/v1/auth/refresh`, `/logout`, and `/logout-all` verify `Origin`/`Referer` against explicit `CORS_ORIGINS` and require a constant-time match between the `clara_csrf_token` cookie and `X-CSRF-Token` header (`403` on failure).
+- **Single-Flight Refresh & Protected Routes:** Concurrent `401` responses share one in-flight `POST /api/v1/auth/refresh` and retry eligible requests at most once (never retrying login, logout, or refresh). `ProtectedRoute` prevents open redirects via `sanitizeRedirectPath`, enforces role-aware views, and remounts the workspace by `user_id + sessionVersion` on logout or account switch so prior user clinical/chat state is never retained.
+- **Remaining Phase 6 Scope:** Persistent tamper-evident audit logging (`audit_logs`, Phase 6E) and rate limiting / security response headers (Phase 6F) are not yet implemented.

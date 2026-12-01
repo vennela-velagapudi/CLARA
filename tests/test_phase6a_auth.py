@@ -172,12 +172,17 @@ def test_02_successful_login_me_and_protected_clinical_route() -> None:
             assert body["user"]["role"] == "doctor"
             assert "password_hash" not in body["user"]
 
-            # Verify refresh token is stored ONLY as SHA-256 hash in auth_sessions
+            # Verify refresh token is NOT in JSON and is stored ONLY as SHA-256 hash in auth_sessions
+            assert "refresh_token" not in body
+            refresh_cookie = login_resp.cookies.get("clara_refresh_token")
+            csrf_cookie = login_resp.cookies.get("clara_csrf_token")
+            assert refresh_cookie and len(refresh_cookie) >= 32
+            assert csrf_cookie == body["csrf_token"]
             with session_factory() as db:
                 sess = db.get(AuthSession, body["session_id"])
                 assert sess is not None
-                assert sess.refresh_token_hash == hash_refresh_token(body["refresh_token"])
-                assert sess.refresh_token_hash != body["refresh_token"]
+                assert sess.refresh_token_hash == hash_refresh_token(refresh_cookie)
+                assert sess.refresh_token_hash != refresh_cookie
                 assert sess.revoked_at is None
 
             auth_headers = {"Authorization": f"Bearer {body['access_token']}"}
@@ -301,20 +306,25 @@ def test_05_refresh_token_rotation_and_old_access_invalidation() -> None:
     app, engine, session_factory, _settings = _build_auth_test_app()
     try:
         with TestClient(app) as client:
-            login_body = client.post(
+            login_resp = client.post(
                 "/api/v1/auth/login",
                 json={"email": "dr.clara@hospital.org", "password": STRONG_PASSWORD},
-            ).json()
+            )
+            login_body = login_resp.json()
+            r1_cookie = login_resp.cookies.get("clara_refresh_token")
+            csrf1 = login_body["csrf_token"]
 
             refresh_resp = client.post(
                 "/api/v1/auth/refresh",
-                json={"refresh_token": login_body["refresh_token"]},
+                headers={"X-CSRF-Token": csrf1},
             )
             assert refresh_resp.status_code == 200
             rotated = refresh_resp.json()
+            r2_cookie = refresh_resp.cookies.get("clara_refresh_token")
             assert rotated["session_id"] != login_body["session_id"]
-            assert rotated["refresh_token"] != login_body["refresh_token"]
+            assert r2_cookie and r2_cookie != r1_cookie
             assert rotated["access_token"] != login_body["access_token"]
+            assert "refresh_token" not in rotated
 
             # Old session marked rotated and linked to new session in the same family
             with session_factory() as db:
@@ -348,21 +358,32 @@ def test_06_refresh_token_replay_revokes_entire_token_family() -> None:
     app, engine, session_factory, _settings = _build_auth_test_app()
     try:
         with TestClient(app) as client:
-            s1 = client.post(
+            r1_resp = client.post(
                 "/api/v1/auth/login",
                 json={"email": "dr.clara@hospital.org", "password": STRONG_PASSWORD},
-            ).json()
+            )
+            s1 = r1_resp.json()
+            r1_cookie = r1_resp.cookies.get("clara_refresh_token")
+            csrf1 = s1["csrf_token"]
+            assert r1_cookie
 
             # Legitimate client rotates R1 -> (A2, R2)
-            s2 = client.post(
+            r2_resp = client.post(
                 "/api/v1/auth/refresh",
-                json={"refresh_token": s1["refresh_token"]},
-            ).json()
+                headers={"X-CSRF-Token": csrf1},
+            )
+            assert r2_resp.status_code == 200
+            s2 = r2_resp.json()
+            r2_cookie = r2_resp.cookies.get("clara_refresh_token")
+            csrf2 = s2["csrf_token"]
+            assert r2_cookie
 
-            # Attacker replays already-rotated R1
+            # Attacker replays already-rotated R1 cookie
+            client.cookies.set("clara_refresh_token", r1_cookie, path="/api/v1/auth")
+            client.cookies.set("clara_csrf_token", csrf1, path="/")
             replay_resp = client.post(
                 "/api/v1/auth/refresh",
-                json={"refresh_token": s1["refresh_token"]},
+                headers={"X-CSRF-Token": csrf1},
             )
             assert replay_resp.status_code == 401
             assert "reuse" in replay_resp.json()["detail"].lower()
@@ -374,14 +395,16 @@ def test_06_refresh_token_replay_revokes_entire_token_family() -> None:
                 assert s2_row.revoked_at is not None
                 assert s2_row.revocation_reason == "refresh_token_reuse_detected"
 
-            # Both S2 access token and S2 refresh token immediately fail
+            # Both S2 access token and S2 refresh cookie immediately fail
             assert client.get(
                 "/api/v1/auth/me",
                 headers={"Authorization": f"Bearer {s2['access_token']}"},
             ).status_code == 401
+            client.cookies.set("clara_refresh_token", r2_cookie, path="/api/v1/auth")
+            client.cookies.set("clara_csrf_token", csrf2, path="/")
             assert client.post(
                 "/api/v1/auth/refresh",
-                json={"refresh_token": s2["refresh_token"]},
+                headers={"X-CSRF-Token": csrf2},
             ).status_code == 401
     finally:
         engine.dispose()
@@ -396,36 +419,55 @@ def test_07_logout_and_logout_all_revoke_sessions_immediately() -> None:
     app, engine, _sf, _settings = _build_auth_test_app()
     try:
         with TestClient(app) as client:
-            s1 = client.post(
+            r1 = client.post(
                 "/api/v1/auth/login",
                 json={"email": "dr.clara@hospital.org", "password": STRONG_PASSWORD},
-            ).json()
-            s2 = client.post(
-                "/api/v1/auth/login",
-                json={"email": "dr.clara@hospital.org", "password": STRONG_PASSWORD},
-            ).json()
+            )
+            s1 = r1.json()
+            r1_cookie = r1.cookies.get("clara_refresh_token")
+            csrf1 = s1["csrf_token"]
+            assert r1_cookie
 
-            # Logout S1 only
+            r2 = client.post(
+                "/api/v1/auth/login",
+                json={"email": "dr.clara@hospital.org", "password": STRONG_PASSWORD},
+            )
+            s2 = r2.json()
+            csrf2 = s2["csrf_token"]
+
+            # Logout S1 only (using S1 Bearer + matching CSRF header)
             logout_resp = client.post(
                 "/api/v1/auth/logout",
-                headers={"Authorization": f"Bearer {s1['access_token']}"},
+                headers={
+                    "Authorization": f"Bearer {s1['access_token']}",
+                    "X-CSRF-Token": csrf2,
+                },
             )
             assert logout_resp.status_code == 200
             assert logout_resp.json()["revoked_sessions"] == 1
 
             # S1 access and refresh both fail; S2 remains active
             assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {s1['access_token']}"}).status_code == 401
-            assert client.post("/api/v1/auth/refresh", json={"refresh_token": s1["refresh_token"]}).status_code == 401
+            client.cookies.clear()
+            client.cookies.set("clara_refresh_token", r1_cookie, path="/api/v1/auth")
+            client.cookies.set("clara_csrf_token", csrf1, path="/")
+            assert client.post("/api/v1/auth/refresh", headers={"X-CSRF-Token": csrf1}).status_code == 401
             assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {s2['access_token']}"}).status_code == 200
 
             # Open S3, then logout-all from S2
-            s3 = client.post(
+            client.cookies.clear()
+            r3 = client.post(
                 "/api/v1/auth/login",
                 json={"email": "dr.clara@hospital.org", "password": STRONG_PASSWORD},
-            ).json()
+            )
+            s3 = r3.json()
+            csrf3 = s3["csrf_token"]
             logout_all_resp = client.post(
                 "/api/v1/auth/logout-all",
-                headers={"Authorization": f"Bearer {s2['access_token']}"},
+                headers={
+                    "Authorization": f"Bearer {s2['access_token']}",
+                    "X-CSRF-Token": csrf3,
+                },
             )
             assert logout_all_resp.status_code == 200
             assert logout_all_resp.json()["revoked_sessions"] == 2
@@ -522,7 +564,7 @@ def test_09_inactive_account_rejection() -> None:
             assert client.get("/api/v1/patients", headers=headers).status_code == 401
             assert client.post(
                 "/api/v1/auth/refresh",
-                json={"refresh_token": session_body["refresh_token"]},
+                headers={"X-CSRF-Token": session_body["csrf_token"]},
             ).status_code == 401
             assert client.post(
                 "/api/v1/auth/login",

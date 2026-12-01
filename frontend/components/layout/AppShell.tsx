@@ -9,14 +9,20 @@ import {
   ClipboardList,
   Clock,
   LayoutDashboard,
+  LogOut,
   Menu,
   MessageSquareText,
+  Shield,
   ShieldCheck,
   Stethoscope,
+  UserCog,
   UserRound,
   Users,
   X,
 } from "lucide-react";
+import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
+import { useOptionalAuth } from "@/lib/auth/auth-context";
+import type { UserRole } from "@/lib/auth/types";
 import { cn } from "@/lib/utils/format";
 
 interface NavItem {
@@ -35,6 +41,14 @@ function extractSubjectId(pathname: string): string | null {
 function buildBreadcrumbs(pathname: string, subjectId: string | null) {
   const crumbs: Array<{ label: string; href: string }> = [{ label: "Dashboard", href: "/dashboard" }];
 
+  if (pathname.startsWith("/admin")) {
+    crumbs.push({ label: "Admin Console", href: "/admin" });
+    return crumbs;
+  }
+  if (pathname.startsWith("/security")) {
+    crumbs.push({ label: "Security Overview", href: "/security" });
+    return crumbs;
+  }
   if (pathname.startsWith("/patients")) {
     crumbs.push({ label: "Patients", href: "/patients" });
   }
@@ -53,8 +67,15 @@ function buildBreadcrumbs(pathname: string, subjectId: string | null) {
   return crumbs;
 }
 
+function formatRoleLabel(role: UserRole): string {
+  if (role === "admin") return "Admin";
+  if (role === "auditor") return "Auditor";
+  return "Doctor";
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/dashboard";
+  const auth = useOptionalAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const activeSubjectId = useMemo(() => extractSubjectId(pathname), [pathname]);
@@ -62,6 +83,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     () => buildBreadcrumbs(pathname, activeSubjectId),
     [pathname, activeSubjectId],
   );
+
+  // Render login page without authenticated workspace shell
+  if (pathname === "/login" || pathname.startsWith("/login/")) {
+    return <>{children}</>;
+  }
+
+  const role: UserRole | null = auth?.user?.role ?? null;
+  const isAuditor = role === "auditor";
+  const isAdmin = role === "admin";
+
+  const patientsLabel = isAdmin
+    ? "All Patients"
+    : isAuditor
+      ? "Authorized Patients"
+      : role === "doctor"
+        ? "Assigned Patients"
+        : "Patients";
 
   const primaryNav: NavItem[] = [
     {
@@ -71,12 +109,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       active: pathname === "/" || pathname === "/dashboard",
     },
     {
-      label: "Patients",
+      label: patientsLabel,
       href: "/patients",
       icon: <Users className="h-4 w-4" />,
       active: pathname === "/patients",
     },
   ];
+
+  const governanceNav: NavItem[] = [];
+  if (isAdmin) {
+    governanceNav.push({
+      label: "Admin Console",
+      href: "/admin",
+      icon: <UserCog className="h-4 w-4" />,
+      active: pathname.startsWith("/admin"),
+    });
+  }
+  if (isAdmin || isAuditor) {
+    governanceNav.push({
+      label: "Security Overview",
+      href: "/security",
+      icon: <Shield className="h-4 w-4" />,
+      active: pathname.startsWith("/security"),
+    });
+  }
 
   const patientNav: NavItem[] = [
     {
@@ -100,21 +156,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       active: Boolean(activeSubjectId && pathname === `/patients/${activeSubjectId}/labs`),
       requiresPatient: true,
     },
-    {
-      label: "Handoff Summary",
-      href: activeSubjectId ? `/patients/${activeSubjectId}/handoff` : null,
-      icon: <ClipboardList className="h-4 w-4" />,
-      active: Boolean(activeSubjectId && pathname === `/patients/${activeSubjectId}/handoff`),
-      requiresPatient: true,
-    },
-    {
-      label: "Clinical Assistant",
-      href: activeSubjectId ? `/patients/${activeSubjectId}/assistant` : null,
-      icon: <MessageSquareText className="h-4 w-4" />,
-      active: Boolean(activeSubjectId && pathname === `/patients/${activeSubjectId}/assistant`),
-      requiresPatient: true,
-    },
   ];
+
+  if (!isAuditor) {
+    patientNav.push(
+      {
+        label: "Handoff Summary",
+        href: activeSubjectId ? `/patients/${activeSubjectId}/handoff` : null,
+        icon: <ClipboardList className="h-4 w-4" />,
+        active: Boolean(activeSubjectId && pathname === `/patients/${activeSubjectId}/handoff`),
+        requiresPatient: true,
+      },
+      {
+        label: "Clinical Assistant",
+        href: activeSubjectId ? `/patients/${activeSubjectId}/assistant` : null,
+        icon: <MessageSquareText className="h-4 w-4" />,
+        active: Boolean(activeSubjectId && pathname === `/patients/${activeSubjectId}/assistant`),
+        requiresPatient: true,
+      },
+    );
+  }
 
   const renderSidebarContent = (isDrawer: boolean) => (
     <div className="flex h-full flex-col justify-between">
@@ -168,6 +229,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </ul>
           </div>
 
+          {governanceNav.length > 0 ? (
+            <div>
+              <p className="mb-2 px-2 text-[11px] font-semibold uppercase tracking-wider text-clinical-muted">
+                {isAdmin ? "Administration" : "Compliance"}
+              </p>
+              <ul className="space-y-1">
+                {governanceNav.map((item) => (
+                  <li key={item.label}>
+                    <Link
+                      href={item.href ?? "/dashboard"}
+                      aria-current={item.active ? "page" : undefined}
+                      onClick={() => setMobileOpen(false)}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition",
+                        item.active
+                          ? "bg-clinical-accent-soft text-clinical-accent-dark"
+                          : "text-clinical-ink hover:bg-clinical-subtle",
+                      )}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
           <div>
             <div className="mb-2 flex items-center justify-between px-2">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-clinical-muted">
@@ -218,7 +307,46 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
       </div>
 
-      <div className="border-t border-clinical-border p-3">
+      <div className="space-y-2 border-t border-clinical-border p-3">
+        {auth?.user ? (
+          <div className="rounded-lg border border-clinical-border bg-white p-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <p className="truncate font-semibold text-clinical-ink">{auth.user.full_name}</p>
+              <span className="rounded bg-clinical-accent-soft px-1.5 py-0.5 text-[10px] font-semibold uppercase text-clinical-accent-dark">
+                {formatRoleLabel(auth.user.role)}
+              </span>
+            </div>
+            <p className="truncate text-[11px] text-clinical-muted">{auth.user.email}</p>
+            {auth.user.department ? (
+              <p className="truncate text-[10px] text-clinical-muted">{auth.user.department}</p>
+            ) : null}
+            <div className="mt-2 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  void auth.logout();
+                }}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-clinical-border px-2 py-1 text-[11px] font-medium text-clinical-ink transition hover:bg-clinical-subtle"
+              >
+                <LogOut className="h-3 w-3" />
+                <span>Sign Out</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  void auth.logoutAll();
+                }}
+                title="Revoke all active sessions on all devices"
+                className="rounded-md border border-clinical-border px-2 py-1 text-[11px] font-medium text-clinical-muted transition hover:bg-rose-50 hover:text-rose-700"
+              >
+                All
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         <div className="rounded-lg bg-clinical-subtle/80 p-3 text-[11px] text-clinical-muted">
           <div className="flex items-center gap-1.5 font-semibold text-clinical-ink">
             <ShieldCheck className="h-3.5 w-3.5 text-clinical-accent" />
@@ -231,6 +359,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
     </div>
   );
+
+  // Protect children whenever rendered inside AuthProvider
+  const mainContent = auth ? <ProtectedRoute>{children}</ProtectedRoute> : children;
 
   return (
     <div className="min-h-screen bg-clinical-bg text-clinical-ink lg:flex">
@@ -297,12 +428,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">{children}</main>
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">{mainContent}</main>
 
         <footer className="border-t border-clinical-border bg-clinical-surface px-4 py-3 text-xs text-clinical-muted sm:px-6">
           <div className="mx-auto flex max-w-6xl flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
             <span>CLARA — Clinical Longitudinal Analysis and Retrieval Assistant (Research Demo)</span>
-            <span>Structured SQL retrieval · No note/ module · Production auth not yet enabled</span>
+            <span>Structured SQL + pgvector · Role &amp; assignment scoped · Local-only AI</span>
           </div>
         </footer>
       </div>

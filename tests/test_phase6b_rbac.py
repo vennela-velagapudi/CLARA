@@ -472,7 +472,10 @@ def test_03_lifecycle_deactivation_session_revocation_and_last_admin_safeguards(
             assert rev.status_code == 200
             assert rev.json()["revoked_sessions"] == 1
             assert client.get("/api/v1/auth/me", headers=doc_h).status_code == 401
-            assert client.post("/api/v1/auth/refresh", json={"refresh_token": doc["refresh_token"]}).status_code == 401
+            assert client.post(
+                "/api/v1/auth/refresh",
+                headers={"X-CSRF-Token": doc["csrf_token"]},
+            ).status_code == 401
 
             # 2. Doctor re-authenticates, then admin deactivates doctor -> immediate revocation + login blocked
             doc2 = _login(client, "doctor.one@hospital.org")
@@ -599,13 +602,24 @@ def test_05_security_regressions_phase6a_and_patient_isolation() -> None:
     app, engine, _sf, _settings = _build_rbac_test_app()
     try:
         with TestClient(app) as client:
-            # Refresh rotation & replay revocation remain intact
-            s1 = _login(client, "doctor.one@hospital.org")
-            s2 = client.post("/api/v1/auth/refresh", json={"refresh_token": s1["refresh_token"]})
+            # Refresh rotation & replay revocation remain intact (cookie + CSRF contract)
+            r1 = client.post(
+                "/api/v1/auth/login",
+                json={"email": "doctor.one@hospital.org", "password": STRONG_PW},
+            )
+            assert r1.status_code == 200
+            s1 = r1.json()
+            r1_cookie = r1.cookies.get("clara_refresh_token")
+            assert r1_cookie
+
+            s2 = client.post("/api/v1/auth/refresh", headers={"X-CSRF-Token": s1["csrf_token"]})
             assert s2.status_code == 200
             s2_body = s2.json()
-            # Replay s1 -> entire family revoked
-            assert client.post("/api/v1/auth/refresh", json={"refresh_token": s1["refresh_token"]}).status_code == 401
+
+            # Replay s1 cookie -> entire family revoked
+            client.cookies.set("clara_refresh_token", r1_cookie, path="/api/v1/auth")
+            client.cookies.set("clara_csrf_token", s1["csrf_token"], path="/")
+            assert client.post("/api/v1/auth/refresh", headers={"X-CSRF-Token": s1["csrf_token"]}).status_code == 401
             assert client.get("/api/v1/auth/me", headers=_headers(s2_body)).status_code == 401
 
             # Patient isolation intact under RBAC

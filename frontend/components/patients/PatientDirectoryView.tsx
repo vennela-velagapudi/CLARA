@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Search, Users } from "lucide-react";
 import { ApiError, listPatients } from "@/lib/api/client";
+import { useOptionalAuth } from "@/lib/auth/auth-context";
 import type { PaginationMeta, PatientSummaryItem } from "@/lib/types/api";
 import {
   Badge,
@@ -22,6 +23,10 @@ const PAGE_SIZE = 20;
 
 export function PatientDirectoryView() {
   const router = useRouter();
+  const auth = useOptionalAuth();
+  const activeUserId = auth?.user?.user_id ?? null;
+  const activeRole = auth?.user?.role ?? null;
+
   const [patients, setPatients] = useState<PatientSummaryItem[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta>({
     total: 0,
@@ -47,6 +52,7 @@ export function PatientDirectoryView() {
       if (cancelled) return;
       setLoading(true);
       setError(null);
+      setPatients([]);
       try {
         const res = await listPatients({
           limit: PAGE_SIZE,
@@ -70,7 +76,7 @@ export function PatientDirectoryView() {
     return () => {
       cancelled = true;
     };
-  }, [offset, genderFilter, reloadToken]);
+  }, [offset, genderFilter, activeUserId, reloadToken]);
 
   const filteredPatients = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -147,11 +153,19 @@ export function PatientDirectoryView() {
         <ErrorState message={error} onRetry={fetchPatients} />
       ) : filteredPatients.length === 0 ? (
         <EmptyState
-          title="No matching patients on this page"
+          title={
+            searchQuery
+              ? "No matching patients on this page"
+              : activeRole === "doctor" || activeRole === "auditor"
+                ? "No assigned patients"
+                : "No matching patients on this page"
+          }
           description={
             searchQuery
               ? `No records on this page match "${searchQuery}". Clear the filter, check another page, or jump directly by exact subject_id.`
-              : "No patients were returned by the backend."
+              : activeRole === "doctor" || activeRole === "auditor"
+                ? "No patients are currently assigned to your account. Contact a CLARA administrator to request patient assignment."
+                : "No patients were returned by the backend."
           }
           icon={<Users className="h-5 w-5" />}
           action={

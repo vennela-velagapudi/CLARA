@@ -11,7 +11,9 @@ Implements:
 
 from __future__ import annotations
 
+import secrets
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
@@ -84,6 +86,15 @@ def _to_user_response(user: User) -> AuthenticatedUserResponse:
     )
 
 
+@dataclass(frozen=True)
+class IssuedAuthSession:
+    """Internal result pairing the safe JSON response with the HttpOnly refresh cookie secret."""
+
+    response: TokenPairResponse
+    refresh_token: str
+    csrf_token: str
+
+
 class AuthService:
     """Stateless service executing transactional authentication workflows."""
 
@@ -106,10 +117,11 @@ class AuthService:
         ip_address: str | None,
         user_agent: str | None,
         now: datetime,
-    ) -> tuple[AuthSession, TokenPairResponse]:
+    ) -> tuple[AuthSession, IssuedAuthSession]:
         session_id = str(uuid.uuid4())
         refresh_token = generate_refresh_token()
         refresh_hash = hash_refresh_token(refresh_token)
+        csrf_token = secrets.token_urlsafe(32)
         refresh_ttl = timedelta(days=self.settings.refresh_token_expire_days)
         refresh_expires_at = now + refresh_ttl
 
@@ -135,14 +147,18 @@ class AuthService:
 
         token_response = TokenPairResponse(
             access_token=access_token,
-            refresh_token=refresh_token,
             token_type="bearer",
             expires_in=self.settings.access_token_expire_minutes * 60,
             refresh_expires_in=int(refresh_ttl.total_seconds()),
             session_id=session_id,
+            csrf_token=csrf_token,
             user=_to_user_response(user),
         )
-        return auth_session, token_response
+        return auth_session, IssuedAuthSession(
+            response=token_response,
+            refresh_token=refresh_token,
+            csrf_token=csrf_token,
+        )
 
     def login(
         self,
@@ -151,7 +167,7 @@ class AuthService:
         password: str,
         ip_address: str | None = None,
         user_agent: str | None = None,
-    ) -> TokenPairResponse:
+    ) -> IssuedAuthSession:
         """Authenticate clinician credentials, enforce lockout, and create a new session family."""
         self._require_jwt_configured()
         now = _utc_now()
@@ -243,7 +259,7 @@ class AuthService:
         refresh_token: str,
         ip_address: str | None = None,
         user_agent: str | None = None,
-    ) -> TokenPairResponse:
+    ) -> IssuedAuthSession:
         """Rotate a single-use refresh token and revoke the entire family if replay is detected."""
         self._require_jwt_configured()
         now = _utc_now()
@@ -330,19 +346,37 @@ class AuthService:
         logger.info("Auth refresh rotated session (user_id=%s).", user.user_id)
         return response
 
-    def logout(self, *, auth_ctx: AuthContext) -> LogoutResponse:
-        """Revoke the caller's current session so both access and refresh tokens stop working."""
+    def logout(
+        self,
+        *,
+        auth_ctx: AuthContext | None = None,
+        refresh_token: str | None = None,
+    ) -> LogoutResponse:
+        """Revoke the caller's current session (via JWT session_id or refresh cookie)."""
         now = _utc_now()
         revoked = 0
-        if auth_ctx.session_id:
+        actor_user_id = auth_ctx.user_id if auth_ctx else None
+
+        if auth_ctx and auth_ctx.session_id:
             session = self.db.get(AuthSession, auth_ctx.session_id)
             if session is not None and session.revoked_at is None:
                 session.revoked_at = now
                 session.revocation_reason = "user_logout"
                 revoked = 1
                 self.db.commit()
+        elif refresh_token and refresh_token.strip():
+            token_hash = hash_refresh_token(refresh_token.strip())
+            session = self.db.execute(
+                select(AuthSession).where(AuthSession.refresh_token_hash == token_hash)
+            ).scalar_one_or_none()
+            if session is not None and session.revoked_at is None:
+                session.revoked_at = now
+                session.revocation_reason = "user_logout"
+                actor_user_id = session.user_id
+                revoked = 1
+                self.db.commit()
 
-        logger.info("Auth logout completed (user_id=%s, revoked=%s).", auth_ctx.user_id, revoked)
+        logger.info("Auth logout completed (user_id=%s, revoked=%s).", actor_user_id, revoked)
         return LogoutResponse(
             revoked_sessions=revoked,
             detail="Current session has been revoked.",
