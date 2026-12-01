@@ -59,22 +59,21 @@ function LabTooltip({ active, payload }: CustomTooltipProps) {
           </span>
         </p>
         <p>
-          Source abnormal flag:{" "}
+          Flag:{" "}
           <span className="font-medium text-clinical-ink">
-            {point.source_abnormal_flag ?? "None recorded"}
+            {point.source_abnormal_flag ?? "Normal / not flagged"}
           </span>
         </p>
         <p>
-          Derived range status:{" "}
+          Range check:{" "}
           <span className="font-medium text-clinical-ink">
             {formatDerivedRangeLabel(point.derived_range_status)}
           </span>
         </p>
-        <p>hadm_id: {point.hadm_id ?? "NULL"}</p>
+        {point.hadm_id != null ? <p>Visit #{point.hadm_id}</p> : null}
         {point.has_duplicate_charttime ? (
-          <p className="text-clinical-warn">Multiple measurements share this exact charttime.</p>
+          <p className="text-clinical-warn">Multiple results were recorded at this time.</p>
         ) : null}
-        <p className="font-mono text-[10px] text-clinical-muted">{point.source_reference}</p>
       </div>
     </div>
   );
@@ -149,9 +148,9 @@ export function LabTrendChart({ trend }: { trend: LabTestTrendResponse }) {
               No Numeric Values Available to Plot
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-clinical-muted">
-              The recorded measurements in this window have qualitative text or missing numeric
-              values (<code>valuenum = NULL</code>). CLARA does not convert missing values to zero;
-              inspect all preserved entries in the table below.
+              The recorded measurements in this period contain text results or do not have a numeric
+              value. Missing numeric values are never converted to zero; review the recorded entries
+              in the table below.
             </p>
           </div>
         </div>

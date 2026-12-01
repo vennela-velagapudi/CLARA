@@ -31,7 +31,6 @@ import type {
 import {
   Badge,
   Card,
-  DatasetLimitationsNotice,
   EmptyState,
   ErrorState,
   LoadingSkeleton,
@@ -42,6 +41,7 @@ import {
 import { LabTrendChart } from "@/components/charts/LabTrendChart";
 import {
   cn,
+  formatAdmissionTypeLabel,
   formatDateTime,
   formatDerivedRangeLabel,
   formatReferenceRange,
@@ -268,8 +268,8 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={`Laboratory Trends — Patient ${subjectId}`}
-        description="Chronological laboratory series from hosp_labevents with explicit source abnormal flags, derived source-range comparisons, and missing-value preservation."
+        title={`Laboratory Trends — Patient #${subjectId}`}
+        description="Chronological laboratory results with reference ranges, abnormal flags, and trend charts."
         actions={
           <Link
             href={`/patients/${subjectId}`}
@@ -322,10 +322,10 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
               }}
               className="rounded-lg border border-clinical-border bg-white px-3 py-2 text-xs text-clinical-ink focus:border-clinical-accent focus:outline-none"
             >
-              <option value="">All Admissions (incl. NULL hadm_id)</option>
+              <option value="">All Hospital Visits</option>
               {admissions.map((adm) => (
                 <option key={adm.hadm_id} value={String(adm.hadm_id)}>
-                  hadm_id {adm.hadm_id} ({adm.admission_type})
+                  Visit #{adm.hadm_id} ({formatAdmissionTypeLabel(adm.admission_type)})
                 </option>
               ))}
             </select>
@@ -391,7 +391,7 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                   type="search"
                   value={catalogSearch}
                   onChange={(e) => setCatalogSearch(e.target.value)}
-                  placeholder="Search test label, itemid, fluid..."
+                  placeholder="Search lab test or specimen..."
                   aria-label="Search laboratory tests"
                   className="w-full rounded-lg border border-clinical-border bg-clinical-bg/40 py-1.5 pl-8 pr-3 text-xs text-clinical-ink focus:border-clinical-accent focus:bg-white focus:outline-none"
                 />
@@ -444,14 +444,18 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                             </span>
                             {item.source_abnormal_count > 0 ? (
                               <span className="font-medium text-clinical-warn">
-                                {item.source_abnormal_count} source-flagged
+                                {item.source_abnormal_count} flagged abnormal
                               </span>
                             ) : null}
                           </div>
                           {item.latest_value != null || item.latest_valuenum != null ? (
                             <p className="mt-1 text-[11px] text-clinical-ink">
-                              Latest: {item.latest_valuenum ?? item.latest_value}{" "}
-                              {item.latest_unit ?? ""}
+                              Latest:{" "}
+                              {item.latest_valuenum != null
+                                ? `${item.latest_valuenum} ${item.latest_unit ?? ""}`.trim()
+                                : item.latest_value === "___"
+                                  ? "Value not recorded"
+                                  : `${item.latest_value ?? ""} ${item.latest_unit ?? ""}`.trim()}
                             </p>
                           ) : null}
                         </button>
@@ -485,19 +489,27 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                     icon={<FlaskConical className="h-4 w-4" />}
                   />
                   <StatCard
-                    label="Source Abnormal"
+                    label="Flagged Abnormal"
                     value={trend.source_abnormal_count}
-                    sublabel="Directly flagged in MIMIC-IV"
+                    sublabel="Marked abnormal in lab report"
                     icon={<AlertTriangle className="h-4 w-4" />}
                   />
                   <StatCard
-                    label="Derived Delta"
+                    label="Overall Change"
                     value={
                       trend.derived_absolute_delta !== null
                         ? `${trend.derived_absolute_delta > 0 ? "+" : ""}${trend.derived_absolute_delta}`
-                        : "Not computed"
+                        : "Not calculated"
                     }
-                    sublabel={trend.derived_trend_direction.replaceAll("_", " ")}
+                    sublabel={
+                      trend.derived_trend_direction === "increased"
+                        ? "Increased over time"
+                        : trend.derived_trend_direction === "decreased"
+                          ? "Decreased over time"
+                          : trend.derived_trend_direction === "unchanged"
+                            ? "Unchanged"
+                            : "Not enough numeric points"
+                    }
                     icon={
                       trend.derived_trend_direction === "decreased" ? (
                         <TrendingDown className="h-4 w-4" />
@@ -509,8 +521,14 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                     }
                   />
                   <StatCard
-                    label="Unit Consistency"
-                    value={trend.unit_consistency.replaceAll("_", " ")}
+                    label="Units"
+                    value={
+                      trend.unit_consistency === "consistent"
+                        ? "Consistent"
+                        : trend.unit_consistency === "mixed_units"
+                          ? "Mixed units"
+                          : "Not recorded"
+                    }
                     sublabel={
                       trend.units_observed.length > 0
                         ? trend.units_observed.join(", ")
@@ -538,22 +556,22 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                 <Card className="overflow-hidden">
                   <div className="border-b border-clinical-border px-4 py-3">
                     <h3 className="text-sm font-semibold text-clinical-ink">
-                      Chronological Measurements ({trend.label ?? `Item ${trend.itemid}`})
+                      Chronological Results ({trend.label ?? `Lab Test #${trend.itemid}`})
                     </h3>
                     <p className="text-xs text-clinical-muted">
-                      Distinguishes direct MIMIC-IV source flags from CLARA derived range checks.
+                      Shows lab report abnormal flags alongside reference range checks.
                     </p>
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[720px] border-collapse text-left text-xs">
                       <thead>
                         <tr className="border-b border-clinical-border bg-clinical-subtle/70 text-[11px] uppercase tracking-wide text-clinical-muted">
-                          <th className="px-3.5 py-2.5">Chart Time</th>
+                          <th className="px-3.5 py-2.5">Date &amp; Time</th>
                           <th className="px-3.5 py-2.5">Result</th>
-                          <th className="px-3.5 py-2.5">Source Ref Range</th>
-                          <th className="px-3.5 py-2.5">Source Flag</th>
-                          <th className="px-3.5 py-2.5">Derived Range Status</th>
-                          <th className="px-3.5 py-2.5">hadm_id / Provenance</th>
+                          <th className="px-3.5 py-2.5">Reference Range</th>
+                          <th className="px-3.5 py-2.5">Lab Flag</th>
+                          <th className="px-3.5 py-2.5">Range Status</th>
+                          <th className="px-3.5 py-2.5">Hospital Visit</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-clinical-border">
@@ -563,7 +581,7 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                               <div>{formatDateTime(pt.charttime)}</div>
                               {pt.has_duplicate_charttime ? (
                                 <Badge variant="warn" className="mt-1">
-                                  Duplicate timestamp
+                                  Same timestamp
                                 </Badge>
                               ) : null}
                             </td>
@@ -574,7 +592,9 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                                 </span>
                               ) : (
                                 <span className="text-clinical-muted">
-                                  {pt.value ?? "NULL"} (non-numeric)
+                                  {pt.value && pt.value !== "___"
+                                    ? `${pt.value} (non-numeric)`
+                                    : "Value not recorded"}
                                 </span>
                               )}
                             </td>
@@ -589,7 +609,7 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                               {pt.source_abnormal_flag ? (
                                 <Badge variant="danger">{pt.source_abnormal_flag}</Badge>
                               ) : (
-                                <span className="text-clinical-muted">None</span>
+                                <span className="text-clinical-muted">Normal</span>
                               )}
                             </td>
                             <td className="px-3.5 py-2.5">
@@ -597,13 +617,8 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                                 {formatDerivedRangeLabel(pt.derived_range_status)}
                               </Badge>
                             </td>
-                            <td className="px-3.5 py-2.5">
-                              <div className="text-clinical-ink">
-                                hadm_id: {pt.hadm_id ?? "NULL"}
-                              </div>
-                              <code className="font-mono text-[10px] text-clinical-muted">
-                                {pt.source_reference}
-                              </code>
+                            <td className="px-3.5 py-2.5 text-clinical-muted">
+                              {pt.hadm_id != null ? `Visit #${pt.hadm_id}` : "Outpatient / unlinked"}
                             </td>
                           </tr>
                         ))}
@@ -639,7 +654,7 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
             <div className="p-4">
               <EmptyState
                 title="No recent laboratory results"
-                description="No labevents were found for the current patient and admission filter."
+                description="No lab results were found for the current patient and visit filter."
               />
             </div>
           ) : (
@@ -651,8 +666,8 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                       <th className="px-4 py-2.5">Test</th>
                       <th className="px-4 py-2.5">Latest Value</th>
                       <th className="px-4 py-2.5">Reference Range</th>
-                      <th className="px-4 py-2.5">Source Flag / Derived Status</th>
-                      <th className="px-4 py-2.5">Chart Time</th>
+                      <th className="px-4 py-2.5">Status</th>
+                      <th className="px-4 py-2.5">Date &amp; Time</th>
                       <th className="px-4 py-2.5 text-right">Action</th>
                     </tr>
                   </thead>
@@ -661,16 +676,18 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                       <tr key={item.labevent_id} className="hover:bg-clinical-bg/60">
                         <td className="px-4 py-3">
                           <div className="font-semibold text-clinical-ink">
-                            {item.label ?? `Item ${item.itemid}`}
+                            {item.label ?? `Lab Test #${item.itemid}`}
                           </div>
                           <div className="text-[11px] text-clinical-muted">
-                            #{item.itemid} • {item.fluid} • {item.category}
+                            {item.fluid} • {item.category}
                           </div>
                         </td>
                         <td className="px-4 py-3 font-medium text-clinical-ink">
                           {item.valuenum !== null
                             ? `${item.valuenum} ${item.valueuom ?? ""}`
-                            : `${item.value ?? "NULL"} (non-numeric)`}
+                            : item.value && item.value !== "___"
+                              ? `${item.value} (non-numeric)`
+                              : "Value not recorded"}
                         </td>
                         <td className="px-4 py-3 text-clinical-muted">
                           {formatReferenceRange(
@@ -682,10 +699,8 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                         <td className="px-4 py-3">
                           <div className="flex flex-wrap gap-1.5">
                             {item.source_abnormal_flag ? (
-                              <Badge variant="danger">Source: {item.source_abnormal_flag}</Badge>
-                            ) : (
-                              <Badge variant="neutral">Source: none</Badge>
-                            )}
+                              <Badge variant="danger">Flagged {item.source_abnormal_flag}</Badge>
+                            ) : null}
                             <Badge variant={rangeStatusBadgeVariant(item.derived_range_status)}>
                               {formatDerivedRangeLabel(item.derived_range_status)}
                             </Badge>
@@ -727,7 +742,7 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-clinical-border px-4 py-3">
             <h2 className="text-sm font-semibold text-clinical-ink">
-              Full Structured Lab History
+              Full Lab History
             </h2>
             <label className="inline-flex items-center gap-2 text-xs text-clinical-ink">
               <input
@@ -739,7 +754,7 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                 }}
                 className="h-3.5 w-3.5 rounded border-clinical-border accent-clinical-accent"
               />
-              Source-flagged abnormal only
+              Abnormal results only
             </label>
           </div>
 
@@ -764,12 +779,12 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                 <table className="w-full min-w-[740px] border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-clinical-border bg-clinical-subtle/70 text-[11px] uppercase tracking-wide text-clinical-muted">
-                      <th className="px-4 py-2.5">Chart Time</th>
+                      <th className="px-4 py-2.5">Date &amp; Time</th>
                       <th className="px-4 py-2.5">Test</th>
                       <th className="px-4 py-2.5">Value</th>
                       <th className="px-4 py-2.5">Reference Range</th>
-                      <th className="px-4 py-2.5">Source Flag</th>
-                      <th className="px-4 py-2.5">hadm_id / Source Ref</th>
+                      <th className="px-4 py-2.5">Lab Flag</th>
+                      <th className="px-4 py-2.5">Hospital Visit</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-clinical-border">
@@ -780,16 +795,16 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                         </td>
                         <td className="px-4 py-2.5">
                           <div className="font-medium text-clinical-ink">
-                            {ev.label ?? `Item ${ev.itemid}`}
+                            {ev.label ?? `Lab Test #${ev.itemid}`}
                           </div>
-                          <div className="text-[11px] text-clinical-muted">
-                            #{ev.itemid} • {ev.fluid}
-                          </div>
+                          <div className="text-[11px] text-clinical-muted">{ev.fluid}</div>
                         </td>
                         <td className="px-4 py-2.5 font-medium text-clinical-ink">
                           {ev.valuenum !== null
                             ? `${ev.valuenum} ${ev.valueuom ?? ""}`
-                            : `${ev.value ?? "NULL"}`}
+                            : ev.value && ev.value !== "___"
+                              ? ev.value
+                              : "Value not recorded"}
                         </td>
                         <td className="px-4 py-2.5 text-clinical-muted">
                           {formatReferenceRange(
@@ -802,14 +817,11 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
                           {ev.flag ? (
                             <Badge variant="danger">{ev.flag}</Badge>
                           ) : (
-                            <span className="text-clinical-muted">None</span>
+                            <span className="text-clinical-muted">Normal</span>
                           )}
                         </td>
-                        <td className="px-4 py-2.5">
-                          <div className="text-clinical-ink">hadm_id: {ev.hadm_id ?? "NULL"}</div>
-                          <code className="font-mono text-[10px] text-clinical-muted">
-                            {ev.source_reference}
-                          </code>
+                        <td className="px-4 py-2.5 text-clinical-muted">
+                          {ev.hadm_id != null ? `Visit #${ev.hadm_id}` : "Outpatient / unlinked"}
                         </td>
                       </tr>
                     ))}
@@ -829,8 +841,6 @@ export function LabTrendsView({ subjectId }: { subjectId: number }) {
           )}
         </Card>
       ) : null}
-
-      <DatasetLimitationsNotice compact />
     </div>
   );
 }

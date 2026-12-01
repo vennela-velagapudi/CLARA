@@ -15,12 +15,14 @@ from backend.core.rate_limit import (
     enforce_login_rate_limits,
     rate_limit_password_change,
     rate_limit_refresh,
+    rate_limit_register,
 )
 from backend.core.request_context import get_request_id
 from backend.core.security import AuthContext, _authenticate_jwt_bearer, _extract_bearer_token, get_current_user
 from backend.schemas.auth import (
     AuthenticatedUserResponse,
     ChangePasswordRequest,
+    DoctorRegisterRequest,
     LoginRequest,
     LogoutResponse,
     PasswordChangeResponse,
@@ -128,6 +130,41 @@ def _clear_auth_cookies(response: Response, settings: AppSettings) -> None:
         httponly=False,
         samesite=settings.effective_cookie_samesite,  # type: ignore[arg-type]
     )
+
+
+@router.post(
+    "/register",
+    response_model=TokenPairResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit_register)],
+    summary="Self-register a doctor account (doctor role only), assign demo cohort patients, and issue secure session cookies",
+)
+def register_doctor(
+    payload: DoctorRegisterRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
+) -> TokenPairResponse:
+    _apply_no_store_headers(response)
+    _verify_origin(request, settings)
+    ip_address, user_agent = _extract_client_metadata(request)
+    service = AuthService(db=db, settings=settings)
+    issued = service.register_doctor(
+        full_name=payload.full_name,
+        email=str(payload.email),
+        password=payload.password,
+        department=payload.department,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    _set_auth_cookies(
+        response,
+        refresh_token=issued.refresh_token,
+        csrf_token=issued.csrf_token,
+        settings=settings,
+    )
+    return issued.response
 
 
 @router.post(

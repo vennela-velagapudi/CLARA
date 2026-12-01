@@ -22,6 +22,30 @@ class PatientSummaryItem(BaseModel):
     icu_stay_count: int = 0
 
 
+class RecentPatientItem(BaseModel):
+    """Recently opened patient summary scoped strictly to the authenticated clinician."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    activity_id: int
+    subject_id: int
+    gender: str
+    anchor_age: int
+    anchor_year: int
+    anchor_year_group: str
+    dod: date | None = None
+    admission_count: int = 0
+    icu_stay_count: int = 0
+    last_opened_at: datetime
+
+
+class RecentPatientsResponse(BaseModel):
+    """Ordered list of the authenticated clinician's most recently opened unique patients."""
+
+    items: list[RecentPatientItem] = Field(default_factory=list)
+    total: int = 0
+
+
 class PatientDomainCounts(BaseModel):
     admissions: int = 0
     icustays: int = 0

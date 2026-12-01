@@ -380,7 +380,7 @@ def test_03_empty_evidence_unsupported_notes_ollama_unavailable_and_malformed_js
         bo = r_off.json()
         assert bo["generation_mode"] == "deterministic_fallback"
         assert "SyntheticHistoricalDrugA" in bo["answer"]
-        assert any("active medications" in m for m in bo["missing_or_unavailable_information"])
+        assert any("currently taking" in m.lower() for m in bo["missing_or_unavailable_information"])
     finally:
         client.app.dependency_overrides.pop(get_ollama_client, None)
 

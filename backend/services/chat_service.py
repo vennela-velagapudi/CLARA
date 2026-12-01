@@ -16,6 +16,7 @@ from backend.core.logging import get_logger
 from backend.db.models import PatientChatMessage
 from backend.llm.ollama_client import OllamaClient
 from backend.retrieval.chat_repository import PatientChatRepository
+from backend.retrieval.clinical_formatters import build_dataset_limitations
 from backend.retrieval.embeddings import EmbeddingProvider
 from backend.schemas.chat import (
     PatientChatClearResponse,
@@ -25,7 +26,6 @@ from backend.schemas.chat import (
     PatientChatTurnResponse,
 )
 from backend.schemas.intelligence import ClinicianQuestionRequest, EvidenceItem
-from backend.services.handoff_service import DATASET_LIMITATIONS
 from backend.services.qa_service import ClinicianQAService
 
 logger = get_logger("services.chat")
@@ -104,7 +104,7 @@ class PatientChatService:
             updated_at=chat_session.updated_at,
             message_count=len(items),
             messages=items,
-            dataset_limitations=list(DATASET_LIMITATIONS),
+            dataset_limitations=build_dataset_limitations(retrieval_mode="hybrid"),
         )
 
     def get_session_history_by_id(
@@ -139,7 +139,7 @@ class PatientChatService:
             updated_at=chat_session.updated_at,
             message_count=len(items),
             messages=items,
-            dataset_limitations=list(DATASET_LIMITATIONS),
+            dataset_limitations=build_dataset_limitations(retrieval_mode="hybrid"),
         )
 
     def send_message(
@@ -203,7 +203,7 @@ class PatientChatService:
             owner_user_id=chat_session.owner_user_id,
             user_message=_to_message_item(user_row),
             assistant_message=_to_message_item(assistant_row),
-            dataset_limitations=list(DATASET_LIMITATIONS),
+            dataset_limitations=answer.dataset_limitations,
         )
 
     def clear_history(

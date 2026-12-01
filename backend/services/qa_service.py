@@ -27,6 +27,10 @@ from backend.core.exceptions import LLMServiceError
 from backend.core.logging import get_logger
 from backend.llm.intelligence_prompts import QA_SYSTEM_PROMPT, build_qa_user_prompt
 from backend.llm.ollama_client import OllamaClient
+from backend.retrieval.clinical_formatters import (
+    build_dataset_limitations,
+    filter_user_facing_notes,
+)
 from backend.retrieval.embeddings import EmbeddingProvider
 from backend.retrieval.evidence_context import build_evidence_context
 from backend.retrieval.hybrid_retrieval import HybridRetrievalService
@@ -37,12 +41,44 @@ from backend.schemas.intelligence import (
     LLMQuestionAnswerPayload,
 )
 from backend.schemas.retrieval import HybridRetrievalRequest
-from backend.services.handoff_service import DATASET_LIMITATIONS
 
 logger = get_logger("services.qa")
 
 _SHORT_EID_INLINE_RE = re.compile(r"\[(E\d+)\]", re.IGNORECASE)
 _SHORT_EID_EXACT_RE = re.compile(r"^\[?(E\d+)\]?$", re.IGNORECASE)
+_SOURCE_REF_INLINE_RE = re.compile(r"\s*\[[a-z_]+:[A-Za-z0-9:_\-\.T]+\]")
+
+
+def _strip_inline_refs(text: str) -> str:
+    """Remove raw `[table:id]` citations from clinician prose while keeping them in evidence."""
+    return _SOURCE_REF_INLINE_RE.sub("", text).strip()
+
+
+def _build_readable_deterministic_answer(
+    *,
+    subject_id: int,
+    domains: list[str],
+    retrieval_mode: str,
+    facts: list[str],
+    derived_observations: list[str],
+    evidence_count: int,
+) -> str:
+    """Construct a simple, natural, clinician-readable fallback answer without technical jargon."""
+    _ = (subject_id, domains, retrieval_mode, evidence_count)
+    cleaned_points: list[str] = []
+    for raw in facts[:4]:
+        clean = _strip_inline_refs(raw).rstrip(".")
+        if clean:
+            cleaned_points.append(f"{clean}.")
+
+    parts: list[str] = []
+    if cleaned_points:
+        parts.append(" ".join(cleaned_points))
+    else:
+        parts.append("Here are the matching details found in the patient's chart.")
+    if derived_observations:
+        parts.append(f"Trend summary: {derived_observations[0]}")
+    return " ".join(parts)
 
 
 def route_question(question: str) -> tuple[list[str], bool]:
@@ -166,19 +202,15 @@ class ClinicianQAService:
                 model_used=None,
                 fallback_reason=None,
                 answer=(
-                    "Insufficient evidence in MIMIC-IV Clinical Database Demo 2.2 to answer this question. "
-                    "This dataset contains structured hospital and ICU tables only and does not include "
-                    "a note/ module (discharge summaries, radiology reports, progress notes) or structured allergy/social-history tables."
+                    "There are no clinical notes, discharge summaries, radiology reports, "
+                    "or allergy records on file for this patient."
                 ),
                 direct_database_facts=[],
                 derived_observations=[],
-                missing_or_unavailable_information=[
-                    "No note/ module (discharge summaries, progress notes, radiology reports) exists in MIMIC-IV Demo 2.2.",
-                    "Structured allergy, family history, and social history narratives are not present in this dataset.",
-                ],
+                missing_or_unavailable_information=[],
                 cited_references=[],
                 evidence=[],
-                dataset_limitations=list(DATASET_LIMITATIONS),
+                dataset_limitations=build_dataset_limitations(retrieval_mode="none"),
                 retrieval_metadata=retrieval_meta_dict,
             )
 
@@ -193,24 +225,19 @@ class ClinicianQAService:
                 model_used=None,
                 fallback_reason=None,
                 answer=(
-                    "Insufficient evidence: the question did not map to an available structured "
-                    "clinical domain in MIMIC-IV Demo 2.2 (admissions, diagnoses, medications, "
-                    "laboratory results, procedures, ICU stays, transfers, services, microbiology, or demographics)."
+                    "This question could not be answered from the patient's available clinical records."
                 ),
                 direct_database_facts=[],
                 derived_observations=[],
-                missing_or_unavailable_information=[
-                    "Only structured clinical tables in MIMIC-IV Demo 2.2 are queryable.",
-                ],
+                missing_or_unavailable_information=[],
                 cited_references=[],
                 evidence=[],
-                dataset_limitations=list(DATASET_LIMITATIONS),
+                dataset_limitations=build_dataset_limitations(retrieval_mode="none"),
                 retrieval_metadata=retrieval_meta_dict,
             )
 
         # 4. Guard zero retrieved evidence across both SQL and vector retrieval.
         if not retrieval.fused_evidence:
-            scope_desc = ", ".join(domains) if domains else f"{retrieval.retrieval_mode} search"
             return ClinicianAnswerResponse(
                 subject_id=subject_id,
                 hadm_id_filter=request.hadm_id,
@@ -219,17 +246,13 @@ class ClinicianQAService:
                 generation_mode="insufficient_evidence_guard",
                 model_used=None,
                 fallback_reason=meta.vector_fallback_reason,
-                answer=(
-                    f"Insufficient evidence: no matching clinical records were found for patient {subject_id} "
-                    f"in the queried scope ({scope_desc})."
-                ),
+                answer="No matching records were found in this patient's chart for that question.",
                 direct_database_facts=[],
                 derived_observations=[],
-                missing_or_unavailable_information=retrieval.missing_or_unavailable_information
-                or [f"No records found in {scope_desc}."],
+                missing_or_unavailable_information=[],
                 cited_references=[],
                 evidence=[],
-                dataset_limitations=list(DATASET_LIMITATIONS),
+                dataset_limitations=build_dataset_limitations(retrieval_mode=retrieval.retrieval_mode),
                 retrieval_metadata=retrieval_meta_dict,
             )
 
@@ -253,14 +276,18 @@ class ClinicianQAService:
         allowed_refs = {ev.source_reference for ev in evidence_items}
         all_ref_list = [ev.source_reference for ev in evidence_items]
         fallback_status = "partially_supported" if asks_unsupported else "supported"
-        scope_label = ", ".join(domains) if domains else f"{retrieval.retrieval_mode} retrieval"
+        mode_limitations = build_dataset_limitations(retrieval_mode=retrieval.retrieval_mode)
 
         summary_facts = ctx.direct_database_facts[:5] or [
             f"{ev.description} [{ev.source_reference}]" for ev in evidence_items[:5]
         ]
-        deterministic_answer = (
-            f"Based on {len(evidence_items)} retrieved PostgreSQL record(s) for patient {subject_id} "
-            f"across {scope_label}: " + "; ".join(summary_facts) + "."
+        deterministic_answer = _build_readable_deterministic_answer(
+            subject_id=subject_id,
+            domains=domains,
+            retrieval_mode=retrieval.retrieval_mode,
+            facts=summary_facts,
+            derived_observations=ctx.derived_observations,
+            evidence_count=len(evidence_items),
         )
 
         if not request.use_llm:
@@ -275,10 +302,12 @@ class ClinicianQAService:
                 answer=deterministic_answer,
                 direct_database_facts=ctx.direct_database_facts[:8],
                 derived_observations=ctx.derived_observations,
-                missing_or_unavailable_information=ctx.missing_or_unavailable_information,
+                missing_or_unavailable_information=filter_user_facing_notes(
+                    ctx.missing_or_unavailable_information
+                ),
                 cited_references=all_ref_list[:12],
                 evidence=evidence_items,
-                dataset_limitations=list(DATASET_LIMITATIONS),
+                dataset_limitations=mode_limitations,
                 retrieval_metadata=retrieval_meta_dict,
             )
 
@@ -296,6 +325,8 @@ class ClinicianQAService:
                 user_prompt=user_prompt,
                 response_model=LLMQuestionAnswerPayload,
                 model=active_model,
+                num_predict=self.settings.ollama_qa_num_predict,
+                operation_key=f"qa:{subject_id}",
             )
 
             answer_text = _expand_valid_short_eids(llm_payload.answer, ctx.evidence_id_to_ref)
@@ -316,10 +347,10 @@ class ClinicianQAService:
             if not valid_refs and llm_payload.answer_status != "insufficient_evidence":
                 valid_refs = all_ref_list[:12]
 
-            merged_missing = list(llm_payload.missing_or_unavailable_information)
-            for note in ctx.missing_or_unavailable_information:
-                if note not in merged_missing:
-                    merged_missing.append(note)
+            merged_missing = filter_user_facing_notes(
+                list(llm_payload.missing_or_unavailable_information)
+                + list(ctx.missing_or_unavailable_information)
+            )
 
             final_status = llm_payload.answer_status
             if asks_unsupported and final_status == "supported":
@@ -339,7 +370,7 @@ class ClinicianQAService:
                 missing_or_unavailable_information=merged_missing,
                 cited_references=valid_refs,
                 evidence=evidence_items,
-                dataset_limitations=list(DATASET_LIMITATIONS),
+                dataset_limitations=mode_limitations,
                 retrieval_metadata=retrieval_meta_dict,
             )
         except LLMServiceError as exc:
@@ -357,9 +388,11 @@ class ClinicianQAService:
                 answer=deterministic_answer,
                 direct_database_facts=ctx.direct_database_facts[:8],
                 derived_observations=ctx.derived_observations,
-                missing_or_unavailable_information=ctx.missing_or_unavailable_information,
+                missing_or_unavailable_information=filter_user_facing_notes(
+                    ctx.missing_or_unavailable_information
+                ),
                 cited_references=all_ref_list[:12],
                 evidence=evidence_items,
-                dataset_limitations=list(DATASET_LIMITATIONS),
+                dataset_limitations=mode_limitations,
                 retrieval_metadata=retrieval_meta_dict,
             )

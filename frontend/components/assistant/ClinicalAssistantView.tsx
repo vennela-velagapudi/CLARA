@@ -1,28 +1,28 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Cpu,
-  Database,
+  FileText,
   HelpCircle,
   MessageSquareText,
   Send,
-  ShieldAlert,
+  TrendingUp,
 } from "lucide-react";
 import { ApiError, askPatientQuestion, getPatientAdmissions } from "@/lib/api/client";
 import type { AdmissionItem, ClinicianAnswerResponse } from "@/lib/types/api";
-import {
-  Badge,
-  Card,
-  DatasetLimitationsNotice,
-  ErrorState,
-  PageHeader,
-} from "@/components/ui/Primitives";
+import { Badge, Card, ErrorState, PageHeader } from "@/components/ui/Primitives";
 import { EvidenceList } from "@/components/clinical/EvidenceList";
+import {
+  extractImportantAbnormals,
+  filterDatasetNotices,
+  stripInlineSourceRefs,
+} from "@/components/clinical/assistant-format";
+import { formatAdmissionTypeLabel } from "@/lib/utils/format";
 
 interface QAEntry {
   id: string;
@@ -32,12 +32,12 @@ interface QAEntry {
 }
 
 const SUGGESTED_QUESTIONS = [
-  "Summarize the patient's hospital admissions and discharge dispositions.",
-  "What diagnoses and ICD codes were recorded for this patient?",
-  "What historical prescriptions were ordered for this patient?",
-  "What abnormal laboratory results or lab trends were recorded?",
-  "Did this patient have any ICU stays or coded procedures?",
-  "Provide a brief longitudinal handoff overview for a new attending doctor.",
+  "Summarize this patient's hospital admissions and discharge outcomes.",
+  "What diagnoses were recorded for this patient?",
+  "What past hospital medications were ordered for this patient?",
+  "What abnormal lab results or lab trends stand out?",
+  "Did this patient have any ICU stays or procedures?",
+  "Give me a quick clinical handoff overview for this patient.",
 ];
 
 function AnswerStatusBadge({ status }: { status: ClinicianAnswerResponse["answer_status"] }) {
@@ -45,7 +45,7 @@ function AnswerStatusBadge({ status }: { status: ClinicianAnswerResponse["answer
     return (
       <Badge variant="teal">
         <CheckCircle2 className="h-3 w-3" />
-        Supported by DB evidence
+        Evidence-grounded
       </Badge>
     );
   }
@@ -53,16 +53,11 @@ function AnswerStatusBadge({ status }: { status: ClinicianAnswerResponse["answer
     return (
       <Badge variant="warn">
         <AlertTriangle className="h-3 w-3" />
-        Partially supported
+        Partially confirmed
       </Badge>
     );
   }
-  return (
-    <Badge variant="danger">
-      <ShieldAlert className="h-3 w-3" />
-      Insufficient evidence
-    </Badge>
-  );
+  return <Badge variant="neutral">Not in chart</Badge>;
 }
 
 function GenerationModeBadge({ mode }: { mode: ClinicianAnswerResponse["generation_mode"] }) {
@@ -70,24 +65,19 @@ function GenerationModeBadge({ mode }: { mode: ClinicianAnswerResponse["generati
     return (
       <Badge variant="teal">
         <Cpu className="h-3 w-3" />
-        Local Ollama
+        AI Summary
       </Badge>
     );
   }
   if (mode === "deterministic_fallback") {
     return (
       <Badge variant="warn">
-        <Database className="h-3 w-3" />
-        Deterministic fallback
+        <FileText className="h-3 w-3" />
+        Structured Summary
       </Badge>
     );
   }
-  return (
-    <Badge variant="neutral">
-      <ShieldAlert className="h-3 w-3" />
-      Evidence guard
-    </Badge>
-  );
+  return null;
 }
 
 export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
@@ -99,6 +89,7 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
   const [validationError, setValidationError] = useState<string | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [history, setHistory] = useState<QAEntry[]>([]);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     getPatientAdmissions(subjectId, { limit: 100, offset: 0 })
@@ -107,6 +98,8 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
   }, [subjectId]);
 
   async function submitQuestion(rawQuestion: string) {
+    if (inFlightRef.current) return;
+
     const trimmed = rawQuestion.trim();
     if (trimmed.length < 3) {
       setValidationError("Please enter a clinical question of at least 3 characters.");
@@ -117,6 +110,7 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
       return;
     }
 
+    inFlightRef.current = true;
     setValidationError(null);
     setRequestError(null);
     setSubmitting(true);
@@ -143,9 +137,10 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
       setRequestError(
         err instanceof ApiError
           ? err.message
-          : "Unable to process clinician question against the local backend.",
+          : "Unable to process your question right now.",
       );
     } finally {
+      inFlightRef.current = false;
       setSubmitting(false);
     }
   }
@@ -158,8 +153,8 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={`Clinical Assistant (Q&A) — Patient ${subjectId}`}
-        description="Ask patient-scoped clinical questions backed strictly by PostgreSQL structured records and local Ollama inference, with explicit insufficient-evidence handling."
+        title={`Clinical Assistant — Patient #${subjectId}`}
+        description="Ask plain-language questions about this patient's medical history and review supporting source records."
         actions={
           <Link
             href={`/patients/${subjectId}`}
@@ -176,7 +171,7 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
         <form onSubmit={handleFormSubmit} className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label htmlFor="clinician-question" className="text-sm font-semibold text-clinical-ink">
-              Ask about Patient {subjectId}
+              Ask about Patient #{subjectId}
             </label>
             <div className="flex flex-wrap items-center gap-3">
               <select
@@ -185,10 +180,10 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
                 onChange={(e) => setSelectedHadmId(e.target.value)}
                 className="rounded-lg border border-clinical-border bg-white px-2.5 py-1.5 text-xs text-clinical-ink focus:border-clinical-accent focus:outline-none"
               >
-                <option value="">All admissions</option>
+                <option value="">All hospital visits</option>
                 {admissions.map((adm) => (
                   <option key={adm.hadm_id} value={String(adm.hadm_id)}>
-                    hadm_id {adm.hadm_id} ({adm.admission_type})
+                    Visit #{adm.hadm_id} ({formatAdmissionTypeLabel(adm.admission_type)})
                   </option>
                 ))}
               </select>
@@ -200,7 +195,7 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
                   onChange={(e) => setUseLlm(e.target.checked)}
                   className="h-3.5 w-3.5 rounded border-clinical-border accent-clinical-accent"
                 />
-                Use local Ollama
+                Use AI summary
               </label>
             </div>
           </div>
@@ -213,15 +208,14 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
               setQuestion(e.target.value);
               if (validationError) setValidationError(null);
             }}
-            placeholder="Example: What abnormal lab trends and diagnoses were recorded across admissions?"
+            placeholder="Example: What abnormal lab trends and diagnoses were recorded across hospital stays?"
             maxLength={500}
             className="w-full rounded-xl border border-clinical-border bg-clinical-bg/40 p-3 text-sm text-clinical-ink placeholder:text-clinical-muted focus:border-clinical-accent focus:bg-white focus:outline-none"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-clinical-muted">
-              {question.trim().length}/500 characters • Queries are strictly scoped to{" "}
-              <code>subject_id={subjectId}</code>.
+              {question.trim().length}/500 characters · Answers are limited to Patient #{subjectId}.
             </p>
             <button
               type="submit"
@@ -229,7 +223,7 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
               className="inline-flex items-center gap-1.5 rounded-lg bg-clinical-accent px-4 py-2 text-xs font-medium text-white transition hover:bg-clinical-accent-dark disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
-              {submitting ? "Retrieving & Answering..." : "Ask CLARA"}
+              {submitting ? "Reviewing chart..." : "Ask CLARA"}
             </button>
           </div>
 
@@ -240,11 +234,11 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
           ) : null}
         </form>
 
-        {/* Suggested Supported Questions */}
+        {/* Suggested Questions */}
         <div className="mt-4 border-t border-clinical-border pt-4">
           <p className="mb-2 flex items-center gap-1.5 text-xs font-medium text-clinical-muted">
             <HelpCircle className="h-3.5 w-3.5 text-clinical-accent" />
-            Supported structured-record prompts (click to run):
+            Suggested questions:
           </p>
           <div className="flex flex-wrap gap-2">
             {SUGGESTED_QUESTIONS.map((sample) => (
@@ -259,11 +253,6 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
               </button>
             ))}
           </div>
-          <p className="mt-2.5 text-[11px] text-clinical-muted">
-            Note: Questions asking about discharge summaries, progress notes, radiology reports, or
-            outpatient history will explicitly return an <code>insufficient_evidence</code> response
-            because MIMIC-IV Demo 2.2 does not contain a clinical notes module.
-          </p>
         </div>
       </Card>
 
@@ -278,17 +267,30 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
             <MessageSquareText className="h-5 w-5" />
           </div>
           <h2 className="text-sm font-semibold text-clinical-ink">
-            Ready for patient-scoped clinical questions
+            Ask a question about Patient #{subjectId}
           </h2>
           <p className="mx-auto mt-1 max-w-lg text-xs leading-relaxed text-clinical-muted">
-            Submit a question above or select one of the supported prompts. Every answer distinguishes
-            direct database facts from derived observations and exposes traceable database evidence.
+            Enter a question above or choose a suggested prompt. Responses highlight key findings,
+            abnormal results, trends, and expandable supporting evidence.
           </p>
         </Card>
       ) : (
         <div className="space-y-5">
           {history.map((entry) => {
             const resp = entry.response;
+            const cleanAnswer = stripInlineSourceRefs(resp.answer);
+            const cleanFindings = resp.direct_database_facts
+              .map(stripInlineSourceRefs)
+              .filter(Boolean);
+            const abnormalResults = extractImportantAbnormals(
+              resp.evidence,
+              resp.direct_database_facts,
+            );
+            const cleanTrends = resp.derived_observations
+              .map(stripInlineSourceRefs)
+              .filter(Boolean);
+            const cleanNotes = filterDatasetNotices(resp.missing_or_unavailable_information);
+
             return (
               <Card key={entry.id} className="overflow-hidden">
                 <div className="border-b border-clinical-border bg-clinical-subtle/60 px-5 py-3.5">
@@ -299,117 +301,109 @@ export function ClinicalAssistantView({ subjectId }: { subjectId: number }) {
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     <AnswerStatusBadge status={resp.answer_status} />
                     <GenerationModeBadge mode={resp.generation_mode} />
-                    {resp.model_used ? (
-                      <Badge variant="outline">Model: {resp.model_used}</Badge>
-                    ) : null}
                     {resp.hadm_id_filter ? (
-                      <Badge variant="outline">Scoped: hadm_id {resp.hadm_id_filter}</Badge>
+                      <Badge variant="outline">Visit #{resp.hadm_id_filter}</Badge>
                     ) : null}
-                    {resp.routed_domains.map((domain) => (
-                      <Badge key={domain} variant="neutral">
-                        domain: {domain}
-                      </Badge>
-                    ))}
                   </div>
                 </div>
 
                 <div className="space-y-4 p-5">
-                  {resp.answer_status === "insufficient_evidence" ? (
-                    <div
-                      role="status"
-                      className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-clinical-warn-soft/70 px-4 py-3 text-xs text-amber-950"
-                    >
-                      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-clinical-warn" />
-                      <div>
-                        <p className="font-semibold text-clinical-warn">
-                          Insufficient Evidence in Available Structured Records
-                        </p>
-                        <p className="mt-0.5 leading-relaxed">
-                          CLARA refused to speculate because the requested clinical data is missing
-                          or unavailable in this patient&apos;s MIMIC-IV Demo 2.2 structured tables.
-                        </p>
-                      </div>
-                    </div>
-                  ) : null}
-
                   {resp.fallback_reason ? (
                     <div className="rounded-lg border border-amber-200 bg-clinical-warn-soft/50 px-3.5 py-2 text-xs text-amber-950">
-                      <span className="font-semibold">Fallback notice:</span> {resp.fallback_reason}
+                      Showing a structured summary directly from the chart ({resp.fallback_reason}).
                     </div>
                   ) : null}
 
+                  {/* Direct Answer */}
                   <div>
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-clinical-muted">
-                      Answer
+                      Summary
                     </h3>
                     <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-clinical-ink">
-                      {resp.answer}
+                      {cleanAnswer}
                     </p>
                   </div>
 
-                  <div className="grid gap-4 lg:grid-cols-2">
-                    <div className="rounded-xl border border-clinical-border bg-clinical-bg/50 p-3.5">
-                      <h4 className="text-xs font-semibold text-clinical-ink">
-                        Direct Database Facts ({resp.direct_database_facts.length})
-                      </h4>
-                      {resp.direct_database_facts.length === 0 ? (
-                        <p className="mt-1.5 text-xs italic text-clinical-muted">
-                          No direct structured facts retrieved for this question.
-                        </p>
-                      ) : (
-                        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-clinical-ink">
-                          {resp.direct_database_facts.map((fact, idx) => (
-                            <li key={idx}>{fact}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
+                  {/* Relevant Findings & Observed Trends — render only when populated */}
+                  {cleanFindings.length > 0 || cleanTrends.length > 0 ? (
+                    <div
+                      className={
+                        cleanFindings.length > 0 && cleanTrends.length > 0
+                          ? "grid gap-4 lg:grid-cols-2"
+                          : "space-y-4"
+                      }
+                    >
+                      {cleanFindings.length > 0 ? (
+                        <div className="rounded-xl border border-clinical-border bg-clinical-bg/50 p-3.5">
+                          <h4 className="text-xs font-semibold text-clinical-ink">
+                            Key Findings ({cleanFindings.length})
+                          </h4>
+                          <ul className="mt-1.5 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-clinical-ink">
+                            {cleanFindings.map((fact, idx) => (
+                              <li key={idx}>{fact}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
 
-                    <div className="rounded-xl border border-teal-200/80 bg-clinical-accent-soft/35 p-3.5">
-                      <h4 className="text-xs font-semibold text-clinical-accent-dark">
-                        Derived Observations ({resp.derived_observations.length})
-                      </h4>
-                      {resp.derived_observations.length === 0 ? (
-                        <p className="mt-1.5 text-xs italic text-clinical-muted">
-                          No derived observations generated.
-                        </p>
-                      ) : (
-                        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-clinical-ink">
-                          {resp.derived_observations.map((obs, idx) => (
-                            <li key={idx}>{obs}</li>
-                          ))}
-                        </ul>
-                      )}
+                      {cleanTrends.length > 0 ? (
+                        <div className="rounded-xl border border-teal-200/80 bg-clinical-accent-soft/35 p-3.5">
+                          <h4 className="flex items-center gap-1.5 text-xs font-semibold text-clinical-accent-dark">
+                            <TrendingUp className="h-3.5 w-3.5" />
+                            Observed Trends ({cleanTrends.length})
+                          </h4>
+                          <ul className="mt-1.5 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-clinical-ink">
+                            {cleanTrends.map((obs, idx) => (
+                              <li key={idx}>{obs}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
                     </div>
-                  </div>
+                  ) : null}
 
-                  {resp.missing_or_unavailable_information.length > 0 ? (
-                    <div className="rounded-xl border border-amber-200/80 bg-white p-3.5">
-                      <h4 className="text-xs font-semibold text-clinical-warn">
-                        Missing or Unavailable Information
+                  {/* Important Abnormal Results */}
+                  {abnormalResults.length > 0 ? (
+                    <div className="rounded-xl border border-rose-200/90 bg-rose-50/45 p-3.5">
+                      <h4 className="flex items-center gap-1.5 text-xs font-semibold text-rose-900">
+                        <AlertTriangle className="h-3.5 w-3.5 text-rose-700" />
+                        Notable Abnormal Results &amp; Alerts ({abnormalResults.length})
                       </h4>
-                      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-clinical-muted">
-                        {resp.missing_or_unavailable_information.map((item, idx) => (
+                      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs leading-relaxed text-rose-950">
+                        {abnormalResults.map((item, idx) => (
                           <li key={idx}>{item}</li>
                         ))}
                       </ul>
                     </div>
                   ) : null}
 
-                  <EvidenceList
-                    evidence={resp.evidence}
-                    citedReferences={resp.cited_references}
-                    title="Evidence & Source References"
-                    defaultExpanded={false}
-                  />
+                  {/* Additional Clinical Notes (filtered to exclude any dataset boilerplate) */}
+                  {cleanNotes.length > 0 ? (
+                    <div className="rounded-xl border border-amber-200/80 bg-white p-3.5">
+                      <h4 className="text-xs font-semibold text-clinical-warn">Important Note</h4>
+                      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-clinical-muted">
+                        {cleanNotes.map((item, idx) => (
+                          <li key={idx}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  {/* Supporting Evidence */}
+                  {resp.evidence.length > 0 || resp.cited_references.length > 0 ? (
+                    <EvidenceList
+                      evidence={resp.evidence}
+                      citedReferences={resp.cited_references}
+                      title="Supporting Evidence & Source Records"
+                      defaultExpanded={false}
+                    />
+                  ) : null}
                 </div>
               </Card>
             );
           })}
         </div>
       )}
-
-      <DatasetLimitationsNotice compact />
     </div>
   );
 }

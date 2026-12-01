@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep, get_ollama_client
@@ -20,6 +20,7 @@ from backend.core.security import AuthContext
 from backend.llm.ollama_client import OllamaClient
 from backend.retrieval.clinical_repository import ClinicalRepository
 from backend.services.audit_service import AuditService
+from backend.services.recent_patient_service import RecentPatientService
 from backend.schemas.clinical import (
     AdmissionItem,
     DiagnosisItem,
@@ -30,6 +31,8 @@ from backend.schemas.clinical import (
     PatientDetailResponse,
     PatientSummaryItem,
     ProcedureItem,
+    RecentPatientItem,
+    RecentPatientsResponse,
     ServiceItem,
     TimelineEventItem,
     TransferItem,
@@ -75,6 +78,50 @@ def list_patients(
 
 
 @router.get(
+    "/recent",
+    response_model=RecentPatientsResponse,
+    summary="Retrieve the authenticated clinician's most recently opened unique patients",
+)
+def list_recent_patients(
+    limit: Annotated[int, Query(ge=1, le=12, description="Maximum recent unique patients")] = 6,
+    session: Session = Depends(get_db_session_dep),
+    auth: AuthContext = Depends(require_clinical_read),
+) -> RecentPatientsResponse:
+    if auth.user_id is None:
+        return RecentPatientsResponse(items=[], total=0)
+    enforce_assignment = auth.auth_mode == "jwt" and auth.role in {
+        Role.DOCTOR.value,
+        Role.AUDITOR.value,
+    }
+    return RecentPatientService(session).list_recent_patients(
+        doctor_user_id=auth.user_id,
+        limit=limit,
+        enforce_active_assignment=enforce_assignment,
+    )
+
+
+@router.post(
+    "/{subject_id}/open",
+    response_model=RecentPatientItem,
+    summary="Record or update the authenticated clinician's recent-patient activity for this patient",
+)
+def record_patient_opened(
+    subject_id: SubjectIdParam,
+    auth: AuthContext = Depends(require_patient_access),
+    session: Session = Depends(get_db_session_dep),
+) -> RecentPatientItem:
+    if auth.user_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated clinician session is required to record recent patient activity.",
+        )
+    return RecentPatientService(session).record_patient_open(
+        doctor_user_id=auth.user_id,
+        subject_id=subject_id,
+    )
+
+
+@router.get(
     "/{subject_id}",
     response_model=PatientDetailResponse,
     summary="Retrieve patient demographics and structured domain counts",
@@ -86,6 +133,11 @@ def get_patient(
     settings: AppSettings = Depends(get_app_settings),
 ) -> PatientDetailResponse:
     result = ClinicalRepository(session).get_patient_detail(subject_id)
+    if auth.user_id is not None:
+        RecentPatientService(session).record_patient_open(
+            doctor_user_id=auth.user_id,
+            subject_id=subject_id,
+        )
     AuditService(db=session, settings=settings).record_event(
         action="clinical.patient.viewed",
         resource_type="patient",

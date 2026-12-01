@@ -225,7 +225,8 @@ def chat_client():
         db.commit()
 
     cfg = AppSettings(
-        app_env="development",
+        APP_ENV="development",
+        API_AUTH_ENABLED=False,
         ollama_base_url="http://127.0.0.1:11434",
         ollama_model="llama3.2:latest",
         enable_deterministic_fallback=True,
@@ -412,7 +413,7 @@ def test_followup_context_retained_within_patient_and_grounded_with_llm(chat_cli
         assert r101.status_code == 200
         assert r101.json()["assistant_message"]["answer_status"] == "insufficient_evidence"
     finally:
-        client.app.dependency_overrides.clear()
+        client.app.dependency_overrides.pop(get_ollama_client, None)
 
 
 def test_invalid_subject_ids_and_validation(chat_client) -> None:

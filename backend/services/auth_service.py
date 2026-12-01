@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.auth_crypto import (
@@ -39,6 +40,7 @@ from backend.schemas.auth import (
     PasswordChangeResponse,
     TokenPairResponse,
 )
+from backend.services.assignment_provisioning import assign_all_demo_patients_to_doctor
 from backend.services.audit_service import AuditService
 
 logger = get_logger("auth")
@@ -161,6 +163,143 @@ class AuthService:
             refresh_token=refresh_token,
             csrf_token=csrf_token,
         )
+
+    def register_doctor(
+        self,
+        *,
+        full_name: str,
+        email: str,
+        password: str,
+        department: str | None = None,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> IssuedAuthSession:
+        """Self-register an active `doctor` account, assign demo patients, and open a session.
+
+        Security guarantees:
+        - Role is strictly hardcoded to `doctor` (never `admin` or `auditor`).
+        - Enforces strong password policy and stores only an Argon2id hash.
+        - Rejects duplicate emails with HTTP 409 Conflict.
+        - Assigns all real patients in `patients` via `doctor_patient_assignments` when
+          `AUTO_ASSIGN_DEMO_PATIENTS_ON_SIGNUP=true` (temporary academic demo policy).
+        """
+        self._require_jwt_configured()
+        now = _utc_now()
+        cleaned_name = full_name.strip()
+        if not cleaned_name:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Full name must not be empty.",
+            )
+
+        normalized_email = _normalize_email(email)
+        cleaned_department = department.strip() if department else None
+        cleaned_department = cleaned_department or None
+
+        existing = self.db.execute(
+            select(User.user_id).where(User.email == normalized_email)
+        ).scalar_one_or_none()
+        if existing is not None:
+            self.audit.record_event(
+                action="auth.register.failure",
+                resource_type="user",
+                outcome="failure",
+                http_status=status.HTTP_409_CONFLICT,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={"reason": "duplicate_email"},
+                critical=True,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with this email address already exists.",
+            )
+
+        try:
+            password_hash = hash_password(password)
+        except PasswordPolicyError as exc:
+            self.audit.record_event(
+                action="auth.register.failure",
+                resource_type="user",
+                outcome="failure",
+                http_status=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={"reason": "password_policy_violation"},
+                critical=True,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+
+        user = User(
+            email=normalized_email,
+            full_name=cleaned_name,
+            password_hash=password_hash,
+            role="doctor",
+            department=cleaned_department,
+            is_active=True,
+            last_login_at=now,
+        )
+        self.db.add(user)
+        try:
+            self.db.flush()
+        except IntegrityError as exc:
+            self.db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with this email address already exists.",
+            ) from exc
+
+        assigned_count = 0
+        if self.settings.auto_assign_demo_patients_on_signup:
+            assigned_count = assign_all_demo_patients_to_doctor(
+                self.db,
+                doctor_user_id=user.user_id,
+                assigned_by_user_id=None,
+                now=now,
+            )
+
+        token_family_id = str(uuid.uuid4())
+        created_session, issued = self._issue_session_tokens(
+            user=user,
+            token_family_id=token_family_id,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            now=now,
+        )
+        try:
+            self.db.commit()
+        except IntegrityError as exc:
+            self.db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with this email address already exists.",
+            ) from exc
+
+        logger.info(
+            "Doctor self-registration succeeded (user_id=%s, assigned_patients=%s).",
+            user.user_id,
+            assigned_count,
+        )
+        self.audit.record_event(
+            action="auth.register.success",
+            resource_type="user",
+            resource_id=user.user_id,
+            outcome="success",
+            actor_user_id=user.user_id,
+            actor_role=user.role,
+            http_status=status.HTTP_201_CREATED,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            details={
+                "session_id": created_session.session_id,
+                "assigned_patients": assigned_count,
+            },
+            critical=True,
+        )
+        return issued
 
     def login(
         self,

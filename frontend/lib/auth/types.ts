@@ -38,6 +38,12 @@ export interface AuthContextValue {
   sessionVersion: number;
   sessionMessage: string | null;
   login: (email: string, password: string) => Promise<AuthenticatedUser>;
+  registerDoctor: (payload: {
+    full_name: string;
+    email: string;
+    password: string;
+    department?: string | null;
+  }) => Promise<AuthenticatedUser>;
   logout: () => Promise<void>;
   logoutAll: () => Promise<void>;
   refreshSession: () => Promise<boolean>;
@@ -52,7 +58,26 @@ export function sanitizeRedirectPath(rawPath: string | null | undefined): string
   const trimmed = rawPath.trim();
   if (!trimmed.startsWith("/")) return "/dashboard";
   if (trimmed.startsWith("//") || trimmed.includes("\\")) return "/dashboard";
-  if (/^\/(?:login)(?:\/|\?|$)/i.test(trimmed)) return "/dashboard";
+  if (/^\/(?:login|signup)(?:\/|\?|$)/i.test(trimmed)) return "/dashboard";
   if (/[\r\n]/.test(trimmed)) return "/dashboard";
   return trimmed;
+}
+
+/**
+ * Resolve the safe post-login destination based on an optional `next` query parameter
+ * and the authenticated user's authoritative role from the backend.
+ */
+export function resolvePostLoginRedirect(
+  rawNextPath: string | null | undefined,
+  role?: UserRole | null,
+): string {
+  if (rawNextPath && rawNextPath.trim()) {
+    const safe = sanitizeRedirectPath(rawNextPath);
+    if (safe !== "/dashboard" || rawNextPath.trim() === "/dashboard") {
+      return safe;
+    }
+  }
+  if (role === "admin") return "/admin";
+  if (role === "auditor") return "/security";
+  return "/dashboard";
 }

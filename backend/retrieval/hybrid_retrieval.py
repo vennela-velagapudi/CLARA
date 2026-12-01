@@ -27,6 +27,18 @@ from sqlalchemy.orm import Session
 from backend.core.config import AppSettings, get_app_settings
 from backend.core.exceptions import LLMServiceError
 from backend.core.logging import get_logger
+from backend.retrieval.clinical_formatters import (
+    build_dataset_limitations,
+    format_admission_type,
+    format_clinical_datetime,
+    format_discharge_location,
+    format_gender,
+    format_historical_death_status,
+    format_lab_evidence_value,
+    format_lab_value,
+    format_medication_window,
+    format_transfer_event,
+)
 from backend.retrieval.clinical_repository import ClinicalRepository
 from backend.retrieval.embedding_pipeline import (
     EmbeddingValidationError,
@@ -157,13 +169,18 @@ class HybridRetrievalService:
 
         if "demographics" in domains:
             ref = f"patients:{detail.subject_id}"
+            gender_label = format_gender(detail.gender)
+            death_status = format_historical_death_status(detail.dod)
+            demo_summary = f"{gender_label}, age {detail.anchor_age}"
+            if death_status:
+                demo_summary = f"{demo_summary}. {death_status}"
             items.append(
                 RankedEvidenceItem(
                     source_table="patients",
                     source_record_id=str(detail.subject_id),
                     source_reference=ref,
                     subject_id=detail.subject_id,
-                    description=f"gender={detail.gender}, anchor_age={detail.anchor_age}, anchor_year_group={detail.anchor_year_group}",
+                    description=demo_summary,
                     value=detail.dod.isoformat() if detail.dod else None,
                     retrieval_method="sql",
                     sql_score=_normalize_sql_rank_score(0),
@@ -171,21 +188,35 @@ class HybridRetrievalService:
             )
             sections["demographics"] = {
                 "gender": detail.gender,
+                "gender_label": gender_label,
                 "anchor_age": detail.anchor_age,
-                "anchor_year_group": detail.anchor_year_group,
-                "dod": detail.dod.isoformat() if detail.dod else None,
+                "dod": format_clinical_datetime(detail.dod) if detail.dod else None,
                 "source_reference": ref,
             }
-            direct_facts.append(
-                f"Demographics: gender={detail.gender}, anchor_age={detail.anchor_age}, "
-                f"anchor_year_group={detail.anchor_year_group}, dod={detail.dod.isoformat() if detail.dod else 'NULL'} [{ref}]"
-            )
+            direct_facts.append(f"Patient profile: {demo_summary} [{ref}]")
 
         if "missing_data" in domains:
             ref = f"patients:{detail.subject_id}"
             counts_dict = detail.domain_counts.model_dump()
             zero_domains = [k for k, v in counts_dict.items() if v == 0]
             present_domains = {k: v for k, v in counts_dict.items() if v > 0}
+            domain_friendly_names = {
+                "admissions": "hospital stays",
+                "icustays": "ICU stays",
+                "diagnoses_icd": "diagnoses",
+                "drgcodes": "DRG codes",
+                "labevents": "lab results",
+                "prescriptions": "medication orders",
+                "emar": "medication administration records",
+                "pharmacy": "pharmacy orders",
+                "procedures_icd": "hospital procedures",
+                "icu_procedureevents": "ICU procedures",
+                "transfers": "care-unit transfers",
+                "services": "care team assignments",
+                "microbiologyevents": "microbiology cultures",
+                "omr": "outpatient measurements",
+            }
+            zero_friendly = [domain_friendly_names.get(z, z.replace("_", " ")) for z in zero_domains]
             items.append(
                 RankedEvidenceItem(
                     source_table="patients",
@@ -193,9 +224,8 @@ class HybridRetrievalService:
                     source_reference=ref,
                     subject_id=detail.subject_id,
                     description=(
-                        f"Record coverage audit: {len(present_domains)} populated domains, "
-                        f"{len(zero_domains)} empty domains ({', '.join(zero_domains) if zero_domains else 'none'}), "
-                        "notes_module_available=False"
+                        f"Chart summary: {len(present_domains)} clinical categories have records on file"
+                        + (f"; no records on file for {', '.join(zero_friendly)}" if zero_friendly else "")
                     ),
                     retrieval_method="sql",
                     sql_score=_normalize_sql_rank_score(0),
@@ -207,31 +237,32 @@ class HybridRetrievalService:
                 "dod_recorded": detail.dod is not None,
                 "zero_record_domains": zero_domains,
                 "populated_domains": present_domains,
-                "missing_data_notices": detail.missing_data_notices,
+                "missing_data_notices": [],
                 "source_reference": ref,
             }
             direct_facts.append(
-                f"Dataset scope: MIMIC-IV Demo 2.2 has no clinical note/ module (no discharge summaries, radiology reports, or progress notes) [{ref}]"
+                f"There are no clinical notes, discharge summaries, or radiology reports on file for this patient [{ref}]"
             )
-            if zero_domains:
+            if zero_friendly:
                 direct_facts.append(
-                    f"Empty structured tables for patient {detail.subject_id}: {', '.join(zero_domains)} (0 rows) [{ref}]"
+                    f"No records are on file for: {', '.join(zero_friendly)} [{ref}]"
                 )
-            else:
-                direct_facts.append(
-                    f"All 14 tracked structured clinical tables contain at least one row for patient {detail.subject_id} [{ref}]"
-                )
-            for notice in detail.missing_data_notices:
-                if notice not in missing_notes:
-                    missing_notes.append(notice)
 
         if "admissions" in domains:
             adms = self.repo.get_admissions(subject_id, limit=limit_per_domain, offset=0).items
             if hadm_id is not None:
                 adms = [a for a in adms if a.hadm_id == hadm_id]
-            if not adms:
-                missing_notes.append("No hospital admissions recorded for this patient/filter.")
             for idx, a in enumerate(adms):
+                adm_label = format_admission_type(a.admission_type)
+                disch_label = format_discharge_location(a.discharge_location)
+                adm_desc = (
+                    f"{adm_label} hospital stay from {format_clinical_datetime(a.admittime)} "
+                    f"to {format_clinical_datetime(a.dischtime)}"
+                )
+                if disch_label and a.hospital_expire_flag != 1:
+                    adm_desc += f", discharged to {disch_label}"
+                if a.hospital_expire_flag == 1:
+                    adm_desc += "; in-hospital death recorded"
                 items.append(
                     RankedEvidenceItem(
                         source_table="admissions",
@@ -240,21 +271,17 @@ class HybridRetrievalService:
                         subject_id=a.subject_id,
                         hadm_id=a.hadm_id,
                         event_time=a.admittime.isoformat(),
-                        description=f"Admission ({a.admission_type}) until {a.dischtime.isoformat()}, discharge={a.discharge_location or 'NULL'}",
+                        description=adm_desc,
                         retrieval_method="sql",
                         sql_score=_normalize_sql_rank_score(idx),
                     )
                 )
-                direct_facts.append(
-                    f"Admission hadm_id={a.hadm_id} ({a.admission_type}): {a.admittime.isoformat()} to {a.dischtime.isoformat()}, discharge={a.discharge_location or 'NULL'} [{a.source_reference}]"
-                )
+                direct_facts.append(f"{adm_desc} [{a.source_reference}]")
 
         if "diagnoses" in domains:
             dxs = self.repo.get_diagnoses(
                 subject_id, hadm_id=hadm_id, limit=limit_per_domain, offset=0
             ).items
-            if not dxs:
-                missing_notes.append("No coded diagnoses recorded for this patient/filter.")
             for idx, d in enumerate(dxs):
                 rec_id = f"{d.hadm_id}:{d.seq_num}"
                 items.append(
@@ -265,23 +292,34 @@ class HybridRetrievalService:
                         subject_id=d.subject_id,
                         hadm_id=d.hadm_id,
                         event_time=d.admittime.isoformat() if d.admittime else None,
-                        description=f"ICD-{d.icd_version} {d.icd_code}: {d.long_title}",
+                        description=f"{d.long_title} (ICD-{d.icd_version} {d.icd_code})",
                         retrieval_method="sql",
                         sql_score=_normalize_sql_rank_score(idx),
                     )
                 )
                 direct_facts.append(
-                    f"Diagnosis ICD-{d.icd_version} {d.icd_code}: {d.long_title} (hadm_id={d.hadm_id}) [{d.source_reference}]"
+                    f"Diagnosis: {d.long_title} (ICD-{d.icd_version} {d.icd_code}) [{d.source_reference}]"
                 )
 
         if "medications" in domains:
             meds = self.repo.get_medications(
                 subject_id, hadm_id=hadm_id, limit=limit_per_domain, offset=0
             ).items
-            missing_notes.append(HISTORICAL_MEDICATION_DISCLAIMER)
-            if not meds:
-                missing_notes.append("No prescription records found for this patient/filter.")
+            if meds:
+                missing_notes.append(HISTORICAL_MEDICATION_DISCLAIMER)
             for idx, m in enumerate(meds):
+                window_txt = format_medication_window(
+                    m.starttime,
+                    m.stoptime,
+                    is_stoptime_before_starttime=m.is_stoptime_before_starttime,
+                )
+                dose_parts = [p for p in (m.dose_val_rx, m.dose_unit_rx) if p]
+                details: list[str] = []
+                if dose_parts:
+                    details.append(" ".join(dose_parts))
+                if m.route:
+                    details.append(m.route)
+                detail_str = f" ({', '.join(details)})" if details else ""
                 items.append(
                     RankedEvidenceItem(
                         source_table="prescriptions",
@@ -290,7 +328,7 @@ class HybridRetrievalService:
                         subject_id=m.subject_id,
                         hadm_id=m.hadm_id,
                         event_time=m.starttime.isoformat(),
-                        description=f"Historical prescription: {m.drug} (route={m.route or 'NULL'}, ndc={m.ndc or 'NULL'})",
+                        description=f"Past medication order: {m.drug}{detail_str} — {window_txt}",
                         value=m.dose_val_rx,
                         unit=m.dose_unit_rx,
                         retrieval_method="sql",
@@ -298,19 +336,30 @@ class HybridRetrievalService:
                     )
                 )
                 direct_facts.append(
-                    f"Historical prescription: {m.drug} ({m.dose_val_rx or 'NULL'} {m.dose_unit_rx or ''}, route={m.route or 'NULL'}, start={m.starttime.isoformat()}) [{m.source_reference}]".strip()
+                    f"Past medication order: {m.drug}{detail_str} — {window_txt} [{m.source_reference}]".strip()
                 )
 
         if "labs" in domains:
-            recent_labs = self.lab_repo.get_recent_labs(
-                subject_id, hadm_id=hadm_id, limit=limit_per_domain, offset=0
+            recent_pool = self.lab_repo.get_recent_labs(
+                subject_id, hadm_id=hadm_id, limit=max(limit_per_domain, 16), offset=0
             ).items
+            abnormal_first = [lb for lb in recent_pool if lb.source_abnormal_flag]
+            normal_rest = [lb for lb in recent_pool if not lb.source_abnormal_flag]
+            recent_labs = (abnormal_first + normal_rest)[:limit_per_domain]
             lab_catalog = self.lab_repo.list_patient_lab_tests(
                 subject_id, hadm_id=hadm_id, limit=4, offset=0
             ).items
-            if not recent_labs:
-                missing_notes.append("No laboratory records found for this patient/filter.")
             for idx, lb in enumerate(recent_labs):
+                lab_display, is_missing_lab = format_lab_value(
+                    value=lb.value,
+                    valuenum=lb.valuenum,
+                    valueuom=lb.valueuom,
+                )
+                flag_suffix = (
+                    f" (flagged {lb.source_abnormal_flag})"
+                    if lb.source_abnormal_flag
+                    else (" (no numeric result)" if is_missing_lab else "")
+                )
                 items.append(
                     RankedEvidenceItem(
                         source_table="labevents",
@@ -319,15 +368,15 @@ class HybridRetrievalService:
                         subject_id=lb.subject_id,
                         hadm_id=lb.hadm_id,
                         event_time=lb.charttime.isoformat(),
-                        description=f"Lab {lb.label or f'itemid={lb.itemid}'} (flag={lb.source_abnormal_flag or 'none'})",
-                        value=lb.value,
+                        description=f"{lb.label or 'Lab test'}: {lab_display}{flag_suffix}",
+                        value=format_lab_evidence_value(value=lb.value, valuenum=lb.valuenum),
                         unit=lb.valueuom,
                         retrieval_method="sql",
                         sql_score=_normalize_sql_rank_score(idx),
                     )
                 )
                 direct_facts.append(
-                    f"Lab {lb.label or f'itemid={lb.itemid}'}: {lb.value or 'NULL'} {lb.valueuom or ''} (flag={lb.source_abnormal_flag or 'none'}, time={lb.charttime.isoformat()}) [{lb.source_reference}]".strip()
+                    f"{lb.label or 'Lab test'}: {lab_display}{flag_suffix} on {format_clinical_datetime(lb.charttime)} [{lb.source_reference}]".strip()
                 )
             for cat in lab_catalog[:3]:
                 if cat.numeric_count >= 2:
@@ -336,9 +385,18 @@ class HybridRetrievalService:
                     )
                     if tr and tr.derived_absolute_delta is not None:
                         u = f" {tr.units_observed[0]}" if tr.units_observed else ""
+                        direction_word = (
+                            "increased"
+                            if tr.derived_trend_direction == "increased"
+                            else (
+                                "decreased"
+                                if tr.derived_trend_direction == "decreased"
+                                else "remained unchanged"
+                            )
+                        )
                         derived_obs.append(
-                            f"Derived trend for {tr.label or f'itemid={tr.itemid}'}: {tr.derived_trend_direction} "
-                            f"from {tr.earliest_valuenum}{u} to {tr.latest_valuenum}{u} (delta={tr.derived_absolute_delta:+g}{u}, n={tr.numeric_measurements})."
+                            f"{tr.label or 'Lab test'} {direction_word} from {tr.earliest_valuenum:g}{u} "
+                            f"to {tr.latest_valuenum:g}{u} (change of {tr.derived_absolute_delta:+g}{u} across {tr.numeric_measurements} results)."
                         )
             sections["derived_lab_trends"] = derived_obs
 
@@ -346,8 +404,6 @@ class HybridRetrievalService:
             procs = self.repo.get_procedures(
                 subject_id, hadm_id=hadm_id, limit=limit_per_domain, offset=0
             ).items
-            if not procs:
-                missing_notes.append("No hospital or ICU procedures recorded for this patient/filter.")
             for idx, pr in enumerate(procs):
                 rec_id = pr.source_reference.split(":", 1)[1] if ":" in pr.source_reference else pr.source_reference
                 items.append(
@@ -359,22 +415,25 @@ class HybridRetrievalService:
                         hadm_id=pr.hadm_id,
                         stay_id=pr.stay_id,
                         event_time=pr.event_date_or_time.isoformat(),
-                        description=f"Procedure ({pr.code_system} {pr.code_or_itemid}): {pr.description}",
+                        description=f"Procedure: {pr.description}",
                         retrieval_method="sql",
                         sql_score=_normalize_sql_rank_score(idx),
                     )
                 )
                 direct_facts.append(
-                    f"Procedure: {pr.description} ({pr.code_system} {pr.code_or_itemid}, {pr.event_date_or_time.isoformat()}) [{pr.source_reference}]"
+                    f"Procedure: {pr.description} on {format_clinical_datetime(pr.event_date_or_time)} [{pr.source_reference}]"
                 )
 
         if "icu_stays" in domains:
             icus = self.repo.get_icu_stays(subject_id, limit=limit_per_domain, offset=0).items
             if hadm_id is not None:
                 icus = [s for s in icus if s.hadm_id == hadm_id]
-            if not icus:
-                missing_notes.append("No ICU stays are recorded for this patient/filter.")
             for idx, s in enumerate(icus):
+                unit_label = (
+                    s.first_careunit
+                    if s.first_careunit == s.last_careunit or not s.last_careunit
+                    else f"{s.first_careunit} to {s.last_careunit}"
+                )
                 items.append(
                     RankedEvidenceItem(
                         source_table="icustays",
@@ -384,15 +443,15 @@ class HybridRetrievalService:
                         hadm_id=s.hadm_id,
                         stay_id=s.stay_id,
                         event_time=s.intime.isoformat(),
-                        description=f"ICU stay ({s.first_careunit} -> {s.last_careunit}), LOS={s.los:.2f} days",
-                        value=f"{s.los:.2f}",
+                        description=f"ICU stay in {unit_label} ({s.los:.1f} days)",
+                        value=f"{s.los:.1f}",
                         unit="days",
                         retrieval_method="sql",
                         sql_score=_normalize_sql_rank_score(idx),
                     )
                 )
                 direct_facts.append(
-                    f"ICU stay stay_id={s.stay_id} ({s.first_careunit} -> {s.last_careunit}, {s.intime.isoformat()} to {s.outtime.isoformat()}, LOS={s.los:.2f}d) [{s.source_reference}]"
+                    f"ICU stay in {unit_label} from {format_clinical_datetime(s.intime)} to {format_clinical_datetime(s.outtime)} ({s.los:.1f} days) [{s.source_reference}]"
                 )
 
         if "transfers_services" in domains:
@@ -401,10 +460,13 @@ class HybridRetrievalService:
             if hadm_id is not None:
                 svcs = [s for s in svcs if s.hadm_id == hadm_id]
                 tfs = [t for t in tfs if t.hadm_id == hadm_id]
-            if not svcs and not tfs:
-                missing_notes.append("No transfer or service handoff records found for this patient/filter.")
             for idx, s in enumerate(svcs):
                 rec_id = f"{s.hadm_id}:{s.transfertime.isoformat()}:{s.curr_service}"
+                svc_desc = (
+                    f"Care team changed from {s.prev_service} to {s.curr_service}"
+                    if s.prev_service
+                    else f"Admitting care team: {s.curr_service}"
+                )
                 items.append(
                     RankedEvidenceItem(
                         source_table="services",
@@ -413,15 +475,17 @@ class HybridRetrievalService:
                         subject_id=s.subject_id,
                         hadm_id=s.hadm_id,
                         event_time=s.transfertime.isoformat(),
-                        description=f"Service handoff: {s.prev_service or 'initial'} -> {s.curr_service}",
+                        description=svc_desc,
                         retrieval_method="sql",
                         sql_score=_normalize_sql_rank_score(idx),
                     )
                 )
                 direct_facts.append(
-                    f"Service handoff: {s.prev_service or 'initial'} -> {s.curr_service} at {s.transfertime.isoformat()} [{s.source_reference}]"
+                    f"{svc_desc} on {format_clinical_datetime(s.transfertime)} [{s.source_reference}]"
                 )
             for idx, t in enumerate(tfs):
+                verb = format_transfer_event(t.eventtype)
+                tr_desc = f"{verb} — {t.careunit}" if t.careunit else verb
                 items.append(
                     RankedEvidenceItem(
                         source_table="transfers",
@@ -430,22 +494,21 @@ class HybridRetrievalService:
                         subject_id=t.subject_id,
                         hadm_id=t.hadm_id,
                         event_time=t.intime.isoformat(),
-                        description=f"Transfer {t.eventtype} ({t.careunit or 'NULL'})",
+                        description=tr_desc,
                         retrieval_method="sql",
                         sql_score=_normalize_sql_rank_score(idx + len(svcs)),
                     )
                 )
                 direct_facts.append(
-                    f"Transfer {t.eventtype} ({t.careunit or 'NULL'}) at {t.intime.isoformat()} [{t.source_reference}]"
+                    f"{tr_desc} on {format_clinical_datetime(t.intime)} [{t.source_reference}]"
                 )
 
         if "microbiology" in domains:
             micros = self.repo.get_microbiology(subject_id, limit=limit_per_domain, offset=0).items
             if hadm_id is not None:
                 micros = [m for m in micros if m.hadm_id == hadm_id]
-            if not micros:
-                missing_notes.append("No microbiology culture records found for this patient/filter.")
             for idx, m in enumerate(micros):
+                org_part = f", organism: {m.org_name}" if m.org_name else ", no organism isolated"
                 items.append(
                     RankedEvidenceItem(
                         source_table="microbiologyevents",
@@ -454,13 +517,13 @@ class HybridRetrievalService:
                         subject_id=m.subject_id,
                         hadm_id=m.hadm_id,
                         event_time=(m.charttime.isoformat() if m.charttime else m.chartdate.isoformat()),
-                        description=f"{m.spec_type_desc} {m.test_name} (org={m.org_name or 'none/NULL'})",
+                        description=f"{m.spec_type_desc} {m.test_name}{org_part}",
                         retrieval_method="sql",
                         sql_score=_normalize_sql_rank_score(idx),
                     )
                 )
                 direct_facts.append(
-                    f"Microbiology ({m.chartdate.isoformat()}): {m.spec_type_desc} / {m.test_name}, organism={m.org_name or 'none recorded'} [{m.source_reference}]"
+                    f"Microbiology ({format_clinical_datetime(m.chartdate)}): {m.spec_type_desc} — {m.test_name}{org_part} [{m.source_reference}]"
                 )
 
         if "timeline" in domains:
@@ -611,8 +674,7 @@ class HybridRetrievalService:
 
         if decision.asks_unsupported_notes:
             missing_notes.append(
-                "Portions of the question referencing clinical notes, discharge summaries, radiology reports, "
-                "or allergy/social narratives cannot be answered because MIMIC-IV Demo 2.2 lacks a note/ module."
+                "There are no clinical notes, discharge summaries, radiology reports, or allergy records on file for this patient."
             )
 
         sql_ms = 0.0
@@ -731,6 +793,6 @@ class HybridRetrievalService:
                 fusion_ms=fusion_ms,
                 total_ms=total_ms,
             ),
-            dataset_limitations=list(DATASET_LIMITATIONS),
+            dataset_limitations=build_dataset_limitations(retrieval_mode=executed_mode),
             structured_context=sections,
         )

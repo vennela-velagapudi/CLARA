@@ -33,7 +33,7 @@ UNSUPPORTED_NOTE_PATTERNS = re.compile(
 
 DOMAIN_PATTERNS: dict[str, re.Pattern[str]] = {
     "admissions": re.compile(
-        r"\b(admission|admissions|admitted|hospitalization|hospitalizations|encounter|encounters|discharge|discharged|readmission|visit|visits)\b",
+        r"\b(admission|admissions|admitted|hospitalization|hospitalizations|hospital\s+stays?|encounter|encounters|discharge|discharged|readmission|visit|visits)\b",
         re.IGNORECASE,
     ),
     "diagnoses": re.compile(

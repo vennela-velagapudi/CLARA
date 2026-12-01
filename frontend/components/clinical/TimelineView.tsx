@@ -21,7 +21,7 @@ import {
   PageHeader,
   PaginationControls,
 } from "@/components/ui/Primitives";
-import { cn, formatDateOnly, formatDateTime } from "@/lib/utils/format";
+import { cn, formatDateOnly, formatDateTime, formatDischargeLabel } from "@/lib/utils/format";
 
 const PAGE_SIZE = 50;
 
@@ -30,7 +30,7 @@ const EVENT_STYLES: Record<
   { label: string; badgeVariant: "teal" | "warn" | "neutral" | "outline"; icon: React.ReactNode }
 > = {
   admission: {
-    label: "Admission",
+    label: "Hospital Stay",
     badgeVariant: "teal",
     icon: <Building2 className="h-4 w-4" />,
   },
@@ -40,12 +40,12 @@ const EVENT_STYLES: Record<
     icon: <HeartPulse className="h-4 w-4" />,
   },
   transfer: {
-    label: "Transfer",
+    label: "Unit Transfer",
     badgeVariant: "neutral",
     icon: <ArrowRightLeft className="h-4 w-4" />,
   },
   service_handoff: {
-    label: "Service Handoff",
+    label: "Care Team",
     badgeVariant: "teal",
     icon: <Stethoscope className="h-4 w-4" />,
   },
@@ -60,6 +60,93 @@ const EVENT_STYLES: Record<
     icon: <Microscope className="h-4 w-4" />,
   },
 };
+
+function formatTimelineDetails(ev: TimelineEventItem): Array<{ label: string; value: string }> {
+  const details = ev.details ?? {};
+  const rows: Array<{ label: string; value: string }> = [];
+
+  if (ev.event_type === "admission") {
+    if (details.admission_location) {
+      rows.push({
+        label: "Admitted from",
+        value: formatDischargeLabel(String(details.admission_location)),
+      });
+    }
+    if (details.dischtime) {
+      rows.push({ label: "Discharged", value: formatDateTime(String(details.dischtime)) });
+    }
+    if (details.discharge_location) {
+      rows.push({
+        label: "Discharged to",
+        value: formatDischargeLabel(String(details.discharge_location)),
+      });
+    }
+    if (details.hospital_expire_flag === 1) {
+      rows.push({ label: "Outcome", value: "In-hospital death recorded" });
+    }
+    return rows;
+  }
+
+  if (ev.event_type === "icu_stay") {
+    if (details.last_careunit) {
+      rows.push({ label: "Final ICU unit", value: String(details.last_careunit) });
+    }
+    if (details.outtime) {
+      rows.push({ label: "Left ICU", value: formatDateTime(String(details.outtime)) });
+    }
+    if (typeof details.los_days === "number") {
+      rows.push({ label: "Length of stay", value: `${details.los_days.toFixed(1)} days` });
+    }
+    return rows;
+  }
+
+  if (ev.event_type === "transfer") {
+    if (details.careunit) {
+      rows.push({ label: "Care unit", value: String(details.careunit) });
+    }
+    if (details.outtime) {
+      rows.push({ label: "Until", value: formatDateTime(String(details.outtime)) });
+    }
+    return rows;
+  }
+
+  if (ev.event_type === "service_handoff") {
+    if (details.prev_service) {
+      rows.push({ label: "Previous team", value: String(details.prev_service) });
+    }
+    if (details.curr_service) {
+      rows.push({ label: "Current team", value: String(details.curr_service) });
+    }
+    return rows;
+  }
+
+  if (ev.event_type === "procedure") {
+    if (details.code_system && details.code) {
+      rows.push({ label: "Code", value: `${details.code_system} ${details.code}` });
+    }
+    return rows;
+  }
+
+  if (ev.event_type === "microbiology") {
+    if (details.org_name) {
+      rows.push({ label: "Organism", value: String(details.org_name) });
+    }
+    if (details.ab_name) {
+      rows.push({ label: "Antibiotic tested", value: String(details.ab_name) });
+    }
+    if (details.interpretation) {
+      rows.push({ label: "Result", value: String(details.interpretation) });
+    }
+    return rows;
+  }
+
+  for (const [k, v] of Object.entries(details)) {
+    if (v !== null && v !== undefined && v !== "") {
+      rows.push({ label: k.replaceAll("_", " "), value: String(v) });
+    }
+  }
+  return rows;
+}
 
 export function TimelineView({ subjectId }: { subjectId: number }) {
   const [events, setEvents] = useState<TimelineEventItem[]>([]);
@@ -89,7 +176,6 @@ export function TimelineView({ subjectId }: { subjectId: number }) {
       try {
         const res = await getPatientTimeline(subjectId, { limit: PAGE_SIZE, offset });
         if (cancelled) return;
-        // Deduplicate defensively by source_reference + event_time
         const seen = new Set<string>();
         const unique: TimelineEventItem[] = [];
         for (const item of res.items) {
@@ -127,7 +213,7 @@ export function TimelineView({ subjectId }: { subjectId: number }) {
     const groups: Array<{ dateLabel: string; items: TimelineEventItem[] }> = [];
     const map = new Map<string, TimelineEventItem[]>();
     for (const ev of filteredEvents) {
-      const label = ev.event_time ? formatDateOnly(ev.event_time) : "Timestamp not recorded";
+      const label = ev.event_time ? formatDateOnly(ev.event_time) : "Date not recorded";
       const list = map.get(label);
       if (list) {
         list.push(ev);
@@ -144,7 +230,7 @@ export function TimelineView({ subjectId }: { subjectId: number }) {
     <div className="space-y-6">
       <PageHeader
         title={`Clinical Timeline — Patient #${subjectId}`}
-        description="Chronological structured history across admissions, ICU stays, care-unit transfers, service handoffs, procedures, and microbiology cultures."
+        description="Chronological history of hospital stays, ICU stays, unit transfers, care team changes, procedures, and microbiology cultures."
       />
 
       {/* Category filter bar */}
@@ -177,7 +263,7 @@ export function TimelineView({ subjectId }: { subjectId: number }) {
       ) : groupedByDate.length === 0 ? (
         <EmptyState
           title="No timeline events available"
-          description="No structured clinical timeline events matched the selected patient and category filter."
+          description="No clinical events matched the selected category filter."
           icon={<Clock className="h-5 w-5" />}
         />
       ) : (
@@ -195,9 +281,7 @@ export function TimelineView({ subjectId }: { subjectId: number }) {
                       badgeVariant: "neutral" as const,
                       icon: <Clock className="h-4 w-4" />,
                     };
-                    const detailEntries = Object.entries(ev.details).filter(
-                      ([, val]) => val !== null && val !== undefined && val !== "",
-                    );
+                    const detailRows = formatTimelineDetails(ev);
                     return (
                       <li
                         key={`${ev.source_reference}-${ev.event_time}`}
@@ -218,33 +302,21 @@ export function TimelineView({ subjectId }: { subjectId: number }) {
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge variant={meta.badgeVariant}>{meta.label}</Badge>
                             {ev.hadm_id != null ? (
-                              <Badge variant="outline">hadm_id: {ev.hadm_id}</Badge>
-                            ) : (
-                              <Badge variant="neutral">hadm_id: NULL</Badge>
-                            )}
-                            {ev.stay_id != null ? (
-                              <Badge variant="outline">stay_id: {ev.stay_id}</Badge>
+                              <Badge variant="outline">Visit #{ev.hadm_id}</Badge>
                             ) : null}
                           </div>
                         </div>
 
-                        {detailEntries.length > 0 ? (
+                        {detailRows.length > 0 ? (
                           <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-clinical-muted">
-                            {detailEntries.map(([k, v]) => (
-                              <span key={k}>
-                                <span className="font-medium text-clinical-ink">{k}:</span>{" "}
-                                {String(v)}
+                            {detailRows.map((row) => (
+                              <span key={`${row.label}-${row.value}`}>
+                                <span className="font-medium text-clinical-ink">{row.label}:</span>{" "}
+                                {row.value}
                               </span>
                             ))}
                           </div>
                         ) : null}
-
-                        <div className="mt-2 text-[11px] text-clinical-muted">
-                          Source:{" "}
-                          <code className="rounded bg-white px-1.5 py-0.5 font-mono text-clinical-ink">
-                            {ev.source_reference}
-                          </code>
-                        </div>
                       </li>
                     );
                   })}

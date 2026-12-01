@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { AlertCircle, ChevronLeft, ChevronRight, Info, RefreshCw } from "lucide-react";
+import { AlertCircle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils/format";
 
 export function Card({
@@ -178,18 +178,9 @@ export function EmptyState({
   );
 }
 
-export function DatasetLimitationsNotice({ compact = false }: { compact?: boolean }) {
-  return (
-    <div className="flex items-start gap-2.5 rounded-xl border border-clinical-border bg-clinical-subtle/80 px-4 py-3 text-xs text-clinical-muted">
-      <Info className="mt-0.5 h-4 w-4 shrink-0 text-clinical-accent" />
-      <p className="leading-relaxed">
-        <span className="font-semibold text-clinical-ink">MIMIC-IV Demo 2.2 Scope:</span>{" "}
-        {compact
-          ? "100 de-identified demo patients across 22 structured SQL tables. No clinical notes module (discharge summaries/radiology reports) and no pgvector semantic search are enabled."
-          : "This research interface uses the local MIMIC-IV Clinical Database Demo 2.2 (100 patients, 22 structured SQL tables, shifted dates). No note/ module exists (no discharge summaries, progress notes, or radiology reports), pgvector semantic search is not active, and all AI synthesis runs strictly locally through Ollama."}
-      </p>
-    </div>
-  );
+export function DatasetLimitationsNotice({ compact: _compact = false }: { compact?: boolean }) {
+  void _compact;
+  return null;
 }
 
 export function PaginationControls({

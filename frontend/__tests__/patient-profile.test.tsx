@@ -96,13 +96,13 @@ describe("PatientProfileView", () => {
     expect(screen.getByRole("status", { name: /Loading clinical data/i })).toBeInTheDocument();
 
     expect(await screen.findByRole("heading", { name: /Patient #50002/i })).toBeInTheDocument();
-    expect(screen.getByText(/Structured Domain Coverage \(PostgreSQL\)/i)).toBeInTheDocument();
-    expect(screen.getByText("90001")).toBeInTheDocument();
-    expect(screen.getByText("EW EMER.")).toBeInTheDocument();
-    expect(screen.getByText("HOME")).toBeInTheDocument();
-    expect(
-      screen.getByText(/No MIMIC-IV note\/ module is available in this demo dataset/i),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Clinical Records on File/i)).toBeInTheDocument();
+    expect(screen.getByText("#90001")).toBeInTheDocument();
+    expect(screen.getByText("Emergency")).toBeInTheDocument();
+    expect(screen.getByText("Home")).toBeInTheDocument();
+    expect(screen.queryByText(/MIMIC-IV/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/note\//i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/PostgreSQL/i)).not.toBeInTheDocument();
     expect(screen.getByText("Ask CLARA about this Patient")).toBeInTheDocument();
   });
 

@@ -14,6 +14,31 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128, description="Account password.")
 
 
+class DoctorRegisterRequest(BaseModel):
+    """Public doctor-only registration payload (`extra="forbid"` blocks role injection)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str = Field(
+        ...,
+        min_length=1,
+        max_length=160,
+        description="Doctor full display name.",
+    )
+    email: EmailStr = Field(..., description="Unique doctor email address.")
+    password: str = Field(
+        ...,
+        min_length=12,
+        max_length=128,
+        description="Strong account password (validated and Argon2id hashed; never stored in plaintext).",
+    )
+    department: str | None = Field(
+        default=None,
+        max_length=120,
+        description="Clinical department (e.g., Internal Medicine, Cardiology).",
+    )
+
+
 class ChangePasswordRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

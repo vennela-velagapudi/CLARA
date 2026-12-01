@@ -69,9 +69,8 @@ def _build_formatted_evidence_text(
 ) -> str:
     """Render a compact, token-efficient, explicitly structured clinical evidence block."""
     lines: list[str] = [
-        f"PATIENT SCOPE: subject_id={subject_id} | hadm_id_filter={hadm_id_filter if hadm_id_filter is not None else 'ALL'} | "
+        f"PATIENT SCOPE: Patient #{subject_id} | "
         f"shown_evidence={len(selected)}/{total_available} (truncated={'yes' if truncated else 'no'})",
-        "DATASET SCOPE: MIMIC-IV Clinical Database Demo 2.2 (structured hosp/ and icu/ tables only; NO clinical note/ module).",
     ]
 
     if structured_sections:
@@ -86,27 +85,28 @@ def _build_formatted_evidence_text(
             )
         demo = structured_sections.get("demographics")
         if isinstance(demo, dict):
+            dod_part = f", recorded_date_of_death={demo.get('dod')}" if demo.get("dod") else ""
             lines.append(
-                f"DEMOGRAPHICS (EXACT SQL): gender={demo.get('gender')}, anchor_age={demo.get('anchor_age')}, "
-                f"anchor_year_group={demo.get('anchor_year_group')}, dod={demo.get('dod') or 'NULL'} [{demo.get('source_reference')}]"
+                f"DEMOGRAPHICS: gender={demo.get('gender_label') or demo.get('gender')}, "
+                f"age={demo.get('anchor_age')}{dod_part} [{demo.get('source_reference')}]"
             )
         cov = structured_sections.get("record_coverage_and_missing_data")
         if isinstance(cov, dict):
             z = cov.get("zero_record_domains") or []
             lines.append(
-                f"COVERAGE AUDIT (EXACT SQL): notes_module_available=False, dod_recorded={cov.get('dod_recorded')}, "
-                f"empty_tables={', '.join(z) if z else 'none'} [{cov.get('source_reference')}]"
+                f"RECORD COVERAGE: recorded_date_of_death={cov.get('dod_recorded')}, "
+                f"empty_categories={', '.join(z) if z else 'none'} [{cov.get('source_reference')}]"
             )
 
     if has_prescriptions:
-        lines.append(f"HISTORICAL MEDICATION RULE: {HISTORICAL_MEDICATION_DISCLAIMER}")
+        lines.append(f"PAST MEDICATION NOTE: {HISTORICAL_MEDICATION_DISCLAIMER}")
 
     if derived_observations:
-        lines.append("DERIVED OBSERVATIONS (SQL-COMPUTED):")
+        lines.append("LAB TRENDS:")
         for obs in derived_observations[:6]:
             lines.append(f"- {obs}")
 
-    lines.append("RETRIEVED EVIDENCE (ranked by authority; cite exact source_reference or [E#]):")
+    lines.append("RETRIEVED PATIENT EVIDENCE (cite exact source_reference or [E#]):")
     for eid, item in zip(evidence_ids, selected, strict=True):
         hadm_txt = str(item.hadm_id) if item.hadm_id is not None else "NULL"
         time_txt = item.event_time if item.event_time else "MISSING"
@@ -120,13 +120,12 @@ def _build_formatted_evidence_text(
             val_part = " | value=NULL"
         desc = item.description[:320].replace("\n", " ").strip()
         lines.append(
-            f"[{eid}] ref={item.source_reference} | origin={origin_txt} | table={item.source_table} | "
-            f"record_id={item.source_record_id} | hadm_id={hadm_txt} | time={time_txt} | {desc}{val_part}"
+            f"[{eid}] ref={item.source_reference} | origin={origin_txt} | hadm_id={hadm_txt} | time={time_txt} | {desc}{val_part}"
         )
 
     if missing_notes:
-        lines.append("KNOWN DATA GAPS / DISCLAIMERS (for missing_or_unavailable_information):")
-        for note in missing_notes[:6]:
+        lines.append("NOTES:")
+        for note in missing_notes[:4]:
             lines.append(f"- {note}")
 
     return "\n".join(lines)

@@ -384,14 +384,16 @@ def test_handoff_summary_llm_validates_and_strips_hallucinated_refs(synthetic_cl
         assert body["generation_mode"] == "ollama_local"
         assert body["model_used"] == "llama3.2:latest"
         assert body["notes_module_available"] is False
-        assert "NOT be interpreted as verified currently active medications" in body["historical_medication_disclaimer"]
+        assert "currently taking" in body["historical_medication_disclaimer"].lower()
+        assert "mimic" not in body["historical_medication_disclaimer"].lower()
         assert "patients:1001" in body["summary"]["cited_references"]
         assert "admissions:2001" in body["summary"]["cited_references"]
         assert "fabricated_table:777" not in body["summary"]["cited_references"]
+        assert body["summary"]["missing_or_unavailable_information"] == []
         assert all(ev["subject_id"] == 1001 for ev in body["evidence"])
         assert all(ev["evidence_kind"] == "database_fact" for ev in body["evidence"])
     finally:
-        client.app.dependency_overrides.clear()
+        client.app.dependency_overrides.pop(get_ollama_client, None)
 
 
 def test_handoff_summary_empty_patient_history_and_missing_domains(synthetic_client) -> None:
@@ -406,7 +408,8 @@ def test_handoff_summary_empty_patient_history_and_missing_domains(synthetic_cli
     assert body["summary"]["diagnoses_and_codes"] == []
     assert body["summary"]["medication_history"] == []
     assert body["summary"]["icu_stays"] == []
-    assert any("No records present" in msg for msg in body["summary"]["missing_or_unavailable_information"])
+    # Empty sections are cleanly omitted rather than emitting unavailable-data boilerplate
+    assert body["summary"]["missing_or_unavailable_information"] == []
 
     # Patient 1002 has admissions/diagnoses/meds/labs, but is missing ICU stays, procedures, services
     partial_resp = client.get("/api/v1/patients/1002/handoff-summary", params={"use_llm": "false"})
@@ -414,9 +417,7 @@ def test_handoff_summary_empty_patient_history_and_missing_domains(synthetic_cli
     p_body = partial_resp.json()
     assert p_body["summary"]["icu_stays"] == []
     assert p_body["summary"]["procedures"] == []
-    missing_joined = " ".join(p_body["summary"]["missing_or_unavailable_information"])
-    assert "icustays" in missing_joined
-    assert "procedures_icd" in missing_joined
+    assert p_body["summary"]["missing_or_unavailable_information"] == []
 
 
 def test_handoff_summary_ollama_timeout_and_invalid_json_fallback(synthetic_client) -> None:
@@ -435,7 +436,7 @@ def test_handoff_summary_ollama_timeout_and_invalid_json_fallback(synthetic_clie
         assert r_to.json()["generation_mode"] == "deterministic_fallback"
         assert "timed out" in r_to.json()["fallback_reason"].lower()
     finally:
-        client.app.dependency_overrides.clear()
+        client.app.dependency_overrides.pop(get_ollama_client, None)
 
     # Invalid LLM schema fallback
     bad_transport = httpx.MockTransport(
@@ -450,7 +451,7 @@ def test_handoff_summary_ollama_timeout_and_invalid_json_fallback(synthetic_clie
         assert r_bad.json()["generation_mode"] == "deterministic_fallback"
         assert "validation" in r_bad.json()["fallback_reason"].lower()
     finally:
-        client.app.dependency_overrides.clear()
+        client.app.dependency_overrides.pop(get_ollama_client, None)
 
 
 # ==============================================================================
@@ -578,7 +579,7 @@ def test_qa_evidence_retrieval_llm_grounding_and_fallback(synthetic_client) -> N
         assert "fake:999" not in body["cited_references"]
         assert all(ev["subject_id"] == 1001 for ev in body["evidence"])
     finally:
-        client.app.dependency_overrides.clear()
+        client.app.dependency_overrides.pop(get_ollama_client, None)
 
     # Ollama unavailable -> deterministic fallback preserves facts & evidence
     def raise_down(_req: httpx.Request) -> httpx.Response:
@@ -597,9 +598,9 @@ def test_qa_evidence_retrieval_llm_grounding_and_fallback(synthetic_client) -> N
         assert fb_body["generation_mode"] == "deterministic_fallback"
         assert "SyntheticDrugAlpha" in fb_body["answer"]
         assert "SecretPatientTwoMed" not in fb_body["answer"]
-        assert any("active medications" in m for m in fb_body["missing_or_unavailable_information"])
+        assert any("currently taking" in m.lower() for m in fb_body["missing_or_unavailable_information"])
     finally:
-        client.app.dependency_overrides.clear()
+        client.app.dependency_overrides.pop(get_ollama_client, None)
 
 
 def test_qa_unsupported_questions_and_empty_domain_return_insufficient_evidence(synthetic_client) -> None:

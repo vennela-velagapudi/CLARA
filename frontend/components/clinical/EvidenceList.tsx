@@ -1,15 +1,37 @@
 "use client";
 
 import React, { useState } from "react";
-import { ChevronDown, ChevronRight, Database } from "lucide-react";
+import { ChevronDown, ChevronRight, FileText } from "lucide-react";
 import type { EvidenceItem } from "@/lib/types/api";
 import { Badge, Card } from "@/components/ui/Primitives";
 import { formatDateTime } from "@/lib/utils/format";
 
+const TABLE_LABELS: Record<string, string> = {
+  patients: "Patient Profile",
+  admissions: "Hospital Stay",
+  diagnoses_icd: "Diagnosis",
+  drgcodes: "DRG Code",
+  prescriptions: "Past Medication Order",
+  emar: "Medication Administration",
+  pharmacy: "Pharmacy Order",
+  labevents: "Lab Result",
+  procedures_icd: "Procedure",
+  icu_procedureevents: "ICU Procedure",
+  icustays: "ICU Stay",
+  transfers: "Unit Transfer",
+  services: "Care Team",
+  microbiologyevents: "Microbiology",
+  omr: "Outpatient Measurement",
+};
+
+function formatSourceCategory(table: string): string {
+  return TABLE_LABELS[table] ?? table.replaceAll("_", " ");
+}
+
 export function EvidenceList({
   evidence,
   citedReferences,
-  title = "Traceable Database Evidence",
+  title = "Supporting Evidence",
   defaultExpanded = false,
 }: {
   evidence: EvidenceItem[];
@@ -28,10 +50,12 @@ export function EvidenceList({
         aria-expanded={expanded}
         className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-clinical-subtle/60"
       >
-        <div className="flex items-center gap-2.5">
-          <Database className="h-4 w-4 text-clinical-accent" />
+        <div className="flex flex-wrap items-center gap-2">
+          <FileText className="h-4 w-4 text-clinical-accent" />
           <span className="text-sm font-semibold text-clinical-ink">{title}</span>
-          <Badge variant="neutral">{evidence.length} DB record(s)</Badge>
+          <Badge variant="neutral">
+            {evidence.length} {evidence.length === 1 ? "record" : "records"}
+          </Badge>
           {citedReferences && citedReferences.length > 0 ? (
             <Badge variant="teal">{citedReferences.length} cited</Badge>
           ) : null}
@@ -47,7 +71,7 @@ export function EvidenceList({
         <div className="border-t border-clinical-border bg-clinical-bg/40 p-4">
           {evidence.length === 0 ? (
             <p className="text-xs text-clinical-muted">
-              No underlying database records were retrieved for this response.
+              No supporting records were linked to this response.
             </p>
           ) : (
             <div className="space-y-2.5">
@@ -60,27 +84,27 @@ export function EvidenceList({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <code className="rounded bg-clinical-subtle px-1.5 py-0.5 font-mono text-[11px] font-medium text-clinical-ink">
+                        <Badge variant="outline">{formatSourceCategory(item.source_table)}</Badge>
+                        {isCited ? <Badge variant="teal">Cited</Badge> : null}
+                        <code className="rounded bg-clinical-subtle px-1.5 py-0.5 font-mono text-[10px] text-clinical-muted">
                           {item.source_reference}
                         </code>
-                        <Badge variant="outline">{item.source_table}</Badge>
-                        {isCited ? <Badge variant="teal">Cited in summary</Badge> : null}
                       </div>
-                      <span className="text-[11px] text-clinical-muted">
-                        {formatDateTime(item.event_time)}
-                      </span>
-                    </div>
-                    <p className="mt-1.5 text-clinical-ink">{item.description}</p>
-                    <div className="mt-2 flex flex-wrap gap-3 text-[11px] text-clinical-muted">
-                      <span>subject_id: {item.subject_id}</span>
-                      <span>hadm_id: {item.hadm_id ?? "NULL"}</span>
-                      {item.stay_id != null ? <span>stay_id: {item.stay_id}</span> : null}
-                      {item.value != null ? (
-                        <span>
-                          value: {item.value} {item.unit ?? ""}
+                      {item.event_time ? (
+                        <span className="text-[11px] text-clinical-muted">
+                          {formatDateTime(item.event_time)}
                         </span>
                       ) : null}
                     </div>
+                    <p className="mt-1.5 leading-relaxed text-clinical-ink">{item.description}</p>
+                    {item.value != null ? (
+                      <div className="mt-1.5 text-[11px] text-clinical-muted">
+                        Recorded value:{" "}
+                        <span className="font-medium text-clinical-ink">
+                          {item.value} {item.unit ?? ""}
+                        </span>
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}

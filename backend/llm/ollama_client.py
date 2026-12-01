@@ -11,6 +11,7 @@ Privacy & reliability guarantees:
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, TypeVar
 from urllib.parse import urlparse
 
@@ -26,6 +27,8 @@ logger = get_logger("llm.ollama")
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_IN_FLIGHT_LOCK = threading.Lock()
+_IN_FLIGHT_OPERATIONS: set[str] = set()
 
 
 def _model_matches(configured: str, installed_names: list[str]) -> bool:
@@ -68,9 +71,21 @@ class OllamaClient:
         *,
         json_body: dict[str, Any] | None = None,
         timeout: float | None = None,
+        connect_timeout: float | None = None,
     ) -> dict[str, Any]:
         url = f"{self._base_url()}{path}"
-        effective_timeout = timeout if timeout is not None else self.settings.llm_timeout_seconds
+        read_timeout = timeout if timeout is not None else self.settings.llm_timeout_seconds
+        eff_connect = (
+            connect_timeout
+            if connect_timeout is not None
+            else min(self.settings.llm_connect_timeout_seconds, read_timeout)
+        )
+        effective_timeout = httpx.Timeout(
+            connect=eff_connect,
+            read=read_timeout,
+            write=min(15.0, read_timeout),
+            pool=eff_connect,
+        )
 
         try:
             if self._external_client is not None:
@@ -86,7 +101,12 @@ class OllamaClient:
             resp.raise_for_status()
             payload = resp.json()
         except httpx.TimeoutException:
-            logger.warning("Ollama request to %s timed out after %.1fs.", path, effective_timeout)
+            logger.warning(
+                "Ollama request to %s timed out (connect=%.1fs, read=%.1fs).",
+                path,
+                eff_connect,
+                read_timeout,
+            )
             raise LLMServiceError(
                 "Local Ollama service timed out while processing the request.",
                 code="llm_timeout",
@@ -178,17 +198,36 @@ class OllamaClient:
         user_prompt: str,
         response_model: type[ModelT],
         model: str | None = None,
+        num_predict: int | None = None,
+        operation_key: str | None = None,
     ) -> ModelT:
         """Generate a JSON response from local Ollama and validate strictly via Pydantic."""
+        if operation_key:
+            with _IN_FLIGHT_LOCK:
+                if operation_key in _IN_FLIGHT_OPERATIONS:
+                    logger.warning(
+                        "Skipping duplicate concurrent Ollama request for operation=%s.",
+                        operation_key,
+                    )
+                    raise LLMServiceError(
+                        "Another local Ollama request for this patient operation is already in progress.",
+                        code="llm_concurrent_busy",
+                    )
+                _IN_FLIGHT_OPERATIONS.add(operation_key)
+
         target_model = model or self.settings.ollama_model
+        effective_num_predict = (
+            num_predict if num_predict is not None else self.settings.ollama_num_predict
+        )
         request_body: dict[str, Any] = {
             "model": target_model,
             "stream": False,
+            "keep_alive": self.settings.ollama_keep_alive,
             "format": response_model.model_json_schema(),
             "options": {
                 "temperature": 0.0,
                 "num_ctx": self.settings.ollama_num_ctx,
-                "num_predict": self.settings.ollama_num_predict,
+                "num_predict": effective_num_predict,
             },
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -196,8 +235,19 @@ class OllamaClient:
             ],
         }
 
-        logger.info("Sending structured generation request to local Ollama (model=%s).", target_model)
-        data = self._request("POST", "/api/chat", json_body=request_body)
+        try:
+            logger.info(
+                "Sending structured generation request to local Ollama (model=%s, num_ctx=%s, num_predict=%s, prompt_chars=%s).",
+                target_model,
+                self.settings.ollama_num_ctx,
+                effective_num_predict,
+                len(system_prompt) + len(user_prompt),
+            )
+            data = self._request("POST", "/api/chat", json_body=request_body)
+        finally:
+            if operation_key:
+                with _IN_FLIGHT_LOCK:
+                    _IN_FLIGHT_OPERATIONS.discard(operation_key)
 
         message = data.get("message")
         content = message.get("content") if isinstance(message, dict) else None

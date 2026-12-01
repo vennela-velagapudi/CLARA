@@ -387,7 +387,7 @@ def test_summary_preview_endpoint_with_mocked_ollama_and_fallback(
         # Hallucinated reference must be stripped!
         assert "fabricated_table:999" not in body["summary"]["source_references"]
     finally:
-        live_client.app.dependency_overrides.clear()
+        live_client.app.dependency_overrides.pop(get_ollama_client, None)
 
     # 2. Mocked unreachable Ollama -> deterministic fallback succeeds cleanly
     def raise_down(_req: httpx.Request) -> httpx.Response:
@@ -405,7 +405,7 @@ def test_summary_preview_endpoint_with_mocked_ollama_and_fallback(
         assert fb_body["fallback_reason"] is not None
         assert len(fb_body["verified_references"]) >= 1
     finally:
-        live_client.app.dependency_overrides.clear()
+        live_client.app.dependency_overrides.pop(get_ollama_client, None)
 
 
 def test_local_embedding_provider_mock_and_optional_api_auth() -> None:

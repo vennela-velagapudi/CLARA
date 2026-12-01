@@ -1,5 +1,5 @@
-import { PatientDirectoryView } from "@/components/patients/PatientDirectoryView";
+import { redirect } from "next/navigation";
 
 export default function PatientsPage() {
-  return <PatientDirectoryView />;
+  redirect("/dashboard");
 }

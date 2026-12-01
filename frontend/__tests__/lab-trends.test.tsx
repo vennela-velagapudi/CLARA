@@ -163,7 +163,9 @@ describe("LabTrendChart & LabTrendsView", () => {
     });
 
     expect(screen.getByText("abnormal")).toBeInTheDocument();
-    expect(screen.getByText(/Above source range \(derived\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/hadm_id: NULL/i)).toBeInTheDocument();
+    expect(screen.getByText(/Above reference range/i)).toBeInTheDocument();
+    expect(screen.getByText(/Outpatient \/ unlinked/i)).toBeInTheDocument();
+    expect(screen.queryByText(/MIMIC-IV/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/hosp_labevents/i)).not.toBeInTheDocument();
   });
 });

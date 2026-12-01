@@ -266,10 +266,16 @@ def build_prescription_docs(
         if rx.gsn:
             codes_bits.append(f"GSN={rx.gsn}")
         codes_str = f" Codes: {', '.join(codes_bits)}." if codes_bits else ""
+        anomaly_note = (
+            " Source timestamp anomaly: recorded stop time precedes start time "
+            "(order may have been modified or discontinued prior to scheduled start)."
+            if rx.is_stoptime_before_starttime or (rx.stoptime is not None and rx.stoptime < rx.starttime)
+            else ""
+        )
         text_body = (
             f"{hdr}. Historical inpatient medication order ({rx.drug_type}): {rx.drug}. "
             f"Strength: {_fmt_opt(rx.prod_strength)}; Dose: {dose_str}; Route: {_fmt_opt(rx.route)}. "
-            f"Start: {_fmt_dt(rx.starttime)}; Stop: {_fmt_dt(rx.stoptime)}.{codes_str}"
+            f"Start: {_fmt_dt(rx.starttime)}; Stop: {_fmt_dt(rx.stoptime)}.{anomaly_note}{codes_str}"
         )
         docs.append(
             ClinicalDocument(

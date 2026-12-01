@@ -42,6 +42,10 @@ from backend.db.models import (
     Service,
     Transfer,
 )
+from backend.retrieval.clinical_formatters import (
+    format_admission_type,
+    format_transfer_event,
+)
 from backend.schemas.clinical import (
     AdmissionItem,
     DiagnosisItem,
@@ -186,12 +190,6 @@ class ClinicalRepository:
             omr=self._count_for_subject(Omr, subject_id),
         )
 
-        notices = [
-            "MIMIC-IV Clinical Database Demo 2.2 does not contain a note/ module; discharge summaries and radiology notes are not available.",
-        ]
-        if patient.dod is None:
-            notices.append("Date of death (dod) is NULL (no recorded mortality date in dataset).")
-
         return PatientDetailResponse(
             subject_id=patient.subject_id,
             gender=patient.gender,
@@ -201,7 +199,7 @@ class ClinicalRepository:
             dod=patient.dod,
             domain_counts=counts,
             notes_module_available=False,
-            missing_data_notices=notices,
+            missing_data_notices=[],
         )
 
     # ------------------------------------------------------------------
@@ -491,7 +489,7 @@ class ClinicalRepository:
                     stay_id=iproc.stay_id,
                     event_date_or_time=iproc.starttime,
                     code_or_itemid=str(iproc.itemid),
-                    code_system="MIMIC-ICU-ITEMID",
+                    code_system="ICU Procedure",
                     description=label,
                     value=iproc.value,
                     valueuom=iproc.valueuom,
@@ -661,13 +659,14 @@ class ClinicalRepository:
         if hadm_id is not None:
             adm_q = adm_q.where(Admission.hadm_id == hadm_id)
         for a in self.session.execute(adm_q).scalars().all():
+            adm_label = format_admission_type(a.admission_type)
             events.append(
                 TimelineEventItem(
                     event_type="admission",
                     event_time=a.admittime,
                     subject_id=a.subject_id,
                     hadm_id=a.hadm_id,
-                    title=f"Hospital Admission ({a.admission_type})",
+                    title=f"{adm_label} Hospital Admission",
                     details={
                         "admission_location": a.admission_location,
                         "discharge_location": a.discharge_location,
@@ -690,7 +689,7 @@ class ClinicalRepository:
                     subject_id=s.subject_id,
                     hadm_id=s.hadm_id,
                     stay_id=s.stay_id,
-                    title=f"ICU Stay ({s.first_careunit})",
+                    title=f"ICU Stay — {s.first_careunit}",
                     details={
                         "last_careunit": s.last_careunit,
                         "outtime": s.outtime.isoformat(),
@@ -705,13 +704,15 @@ class ClinicalRepository:
         if hadm_id is not None:
             tr_q = tr_q.where(Transfer.hadm_id == hadm_id)
         for t in self.session.execute(tr_q).scalars().all():
+            verb = format_transfer_event(t.eventtype)
+            title = f"{verb} — {t.careunit}" if t.careunit else verb
             events.append(
                 TimelineEventItem(
                     event_type="transfer",
                     event_time=t.intime,
                     subject_id=t.subject_id,
                     hadm_id=t.hadm_id,
-                    title=f"Transfer: {t.eventtype}" + (f" ({t.careunit})" if t.careunit else ""),
+                    title=title,
                     details={
                         "eventtype": t.eventtype,
                         "careunit": t.careunit,
@@ -726,13 +727,18 @@ class ClinicalRepository:
         if hadm_id is not None:
             svc_q = svc_q.where(Service.hadm_id == hadm_id)
         for sv in self.session.execute(svc_q).scalars().all():
+            svc_title = (
+                f"Care Team Change: {sv.prev_service} to {sv.curr_service}"
+                if sv.prev_service
+                else f"Admitting Care Team: {sv.curr_service}"
+            )
             events.append(
                 TimelineEventItem(
                     event_type="service_handoff",
                     event_time=sv.transfertime,
                     subject_id=sv.subject_id,
                     hadm_id=sv.hadm_id,
-                    title=f"Service: {sv.prev_service or 'Initial'} -> {sv.curr_service}",
+                    title=svc_title,
                     details={
                         "prev_service": sv.prev_service,
                         "curr_service": sv.curr_service,

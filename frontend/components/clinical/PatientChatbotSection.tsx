@@ -6,14 +6,14 @@ import {
   Bot,
   CheckCircle2,
   Cpu,
-  Database,
+  FileText,
   Loader2,
   MessageSquareText,
   RefreshCw,
   Send,
-  ShieldAlert,
   ShieldCheck,
   Trash2,
+  TrendingUp,
   UserRound,
 } from "lucide-react";
 import {
@@ -26,17 +26,22 @@ import { useOptionalAuth } from "@/lib/auth/auth-context";
 import type { PatientChatMessageItem } from "@/lib/types/api";
 import { Badge, Card, ErrorState, LoadingSkeleton } from "@/components/ui/Primitives";
 import { EvidenceList } from "@/components/clinical/EvidenceList";
+import {
+  extractImportantAbnormals,
+  filterDatasetNotices,
+  stripInlineSourceRefs,
+} from "@/components/clinical/assistant-format";
 import { formatDateTime } from "@/lib/utils/format";
 
 const STARTER_PROMPTS = [
   "What is this patient's medical history?",
-  "How many admissions has this patient had?",
-  "What are the patient's latest diagnoses?",
-  "What medications were prescribed?",
-  "What are the most recent laboratory results?",
+  "How many hospital stays has this patient had?",
+  "What are this patient's recorded diagnoses?",
+  "What past hospital medications were ordered?",
+  "What are the most recent lab results?",
   "How have the patient's lab values changed over time?",
-  "Has the patient had any ICU stays?",
-  "What information is missing from this patient's records?",
+  "Has this patient had any ICU stays?",
+  "Were any procedures or microbiology cultures recorded?",
 ];
 
 function StatusBadge({
@@ -57,16 +62,11 @@ function StatusBadge({
     return (
       <Badge variant="warn">
         <AlertTriangle className="h-3 w-3" />
-        Partially supported
+        Partially confirmed
       </Badge>
     );
   }
-  return (
-    <Badge variant="danger">
-      <ShieldAlert className="h-3 w-3" />
-      Insufficient evidence
-    </Badge>
-  );
+  return <Badge variant="neutral">Not in chart</Badge>;
 }
 
 function ModeBadge({
@@ -79,24 +79,19 @@ function ModeBadge({
     return (
       <Badge variant="teal">
         <Cpu className="h-3 w-3" />
-        Local Ollama
+        AI Summary
       </Badge>
     );
   }
   if (mode === "deterministic_fallback") {
     return (
       <Badge variant="warn">
-        <Database className="h-3 w-3" />
-        Deterministic fallback
+        <FileText className="h-3 w-3" />
+        Structured Summary
       </Badge>
     );
   }
-  return (
-    <Badge variant="neutral">
-      <ShieldAlert className="h-3 w-3" />
-      Evidence guard
-    </Badge>
-  );
+  return null;
 }
 
 export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
@@ -118,6 +113,7 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
 
+  const inFlightRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const retryHistory = useCallback(() => {
@@ -140,7 +136,6 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
       try {
         const res = await getPatientChatHistory(subjectId);
         if (cancelled) return;
-        // Defensive guard: only render messages matching the active patient.
         setSessionId(res.session_id);
         setMessages(res.messages.filter((m) => m.subject_id === subjectId));
       } catch (err) {
@@ -162,12 +157,18 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
   }, [subjectId, activeUserId, reloadToken]);
 
   useEffect(() => {
-    if (messages.length > 0 && bottomRef.current && typeof bottomRef.current.scrollIntoView === "function") {
+    if (
+      messages.length > 0 &&
+      bottomRef.current &&
+      typeof bottomRef.current.scrollIntoView === "function"
+    ) {
       bottomRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, [messages.length]);
 
   async function handleSend(rawText: string) {
+    if (inFlightRef.current) return;
+
     const trimmed = rawText.trim();
     if (trimmed.length < 3) {
       setValidationError("Enter at least 3 characters to ask CLARA about this patient.");
@@ -178,6 +179,7 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
       return;
     }
 
+    inFlightRef.current = true;
     setValidationError(null);
     setSendError(null);
     setLastFailedMessage(null);
@@ -199,9 +201,10 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
       setSendError(
         err instanceof ApiError
           ? err.message
-          : "Unable to generate a response from the local CLARA backend.",
+          : "Unable to generate a response right now.",
       );
     } finally {
+      inFlightRef.current = false;
       setSending(false);
     }
   }
@@ -259,12 +262,12 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
                 </h2>
                 <Badge variant="teal">Patient #{subjectId}</Badge>
                 {sessionId !== null ? (
-                  <Badge variant="outline">Session #{sessionId}</Badge>
+                  <Badge variant="outline">Conversation #{sessionId}</Badge>
                 ) : null}
               </div>
               <p className="mt-0.5 text-xs text-clinical-muted">
-                Independent, strictly patient-scoped chat backed by PostgreSQL structured records
-                and local Ollama inference.
+                Private conversation dedicated to this patient&apos;s chart, with supporting
+                evidence for each answer.
               </p>
             </div>
           </div>
@@ -277,7 +280,7 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
                 onChange={(e) => setUseLlm(e.target.checked)}
                 className="h-3.5 w-3.5 rounded border-clinical-border accent-clinical-accent"
               />
-              Local Ollama
+              AI summary
             </label>
 
             {messages.length > 0 && !confirmClearOpen ? (
@@ -328,18 +331,16 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
         ) : null}
 
         {/* Conversation Feed */}
-        <div className="max-h-[540px] space-y-4 overflow-y-auto bg-clinical-bg/55 p-4 sm:p-5">
+        <div className="max-h-[560px] space-y-4 overflow-y-auto bg-clinical-bg/55 p-4 sm:p-5">
           {/* Welcome Card */}
           <div className="rounded-xl border border-teal-200/80 bg-clinical-accent-soft/50 p-4 text-xs text-clinical-ink">
             <div className="flex items-start gap-2.5">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-clinical-accent" />
               <div className="space-y-2">
                 <p className="leading-relaxed">
-                  <strong>Dedicated Chatbot for Patient #{subjectId}:</strong> I answer questions
-                  strictly using structured MIMIC-IV Demo 2.2 records belonging to{" "}
-                  <code>subject_id={subjectId}</code>. Your conversation is isolated and saved for
-                  this patient only. Note: clinical notes (discharge summaries, radiology reports,
-                  progress notes) are unavailable in Demo 2.2.
+                  <strong>Dedicated Chat for Patient #{subjectId}:</strong> Ask follow-up questions
+                  in plain English. Every response is grounded strictly in this patient&apos;s chart
+                  and saved privately for your account.
                 </p>
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {STARTER_PROMPTS.map((prompt) => (
@@ -368,8 +369,8 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
             />
           ) : messages.length === 0 ? (
             <div className="rounded-xl border border-dashed border-clinical-border bg-white/80 p-6 text-center text-xs text-clinical-muted">
-              No messages yet for Patient #{subjectId}. Select a starter prompt above or ask a
-              clinical question below.
+              No messages yet for Patient #{subjectId}. Choose a starter question above or type your
+              own question below.
             </div>
           ) : (
             <div className="space-y-4">
@@ -391,6 +392,19 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
                   );
                 }
 
+                const cleanAnswer = stripInlineSourceRefs(msg.content);
+                const cleanFindings = msg.direct_database_facts
+                  .map(stripInlineSourceRefs)
+                  .filter(Boolean);
+                const abnormalResults = extractImportantAbnormals(
+                  msg.evidence,
+                  msg.direct_database_facts,
+                );
+                const cleanTrends = (msg.derived_observations ?? [])
+                  .map(stripInlineSourceRefs)
+                  .filter(Boolean);
+                const cleanNotes = filterDatasetNotices(msg.missing_or_unavailable_information);
+
                 return (
                   <div key={msg.message_id} className="flex justify-start">
                     <div className="w-full max-w-[95%] rounded-2xl rounded-tl-sm border border-clinical-border bg-white p-4 shadow-xs sm:max-w-[88%]">
@@ -402,70 +416,90 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
                           </span>
                           <StatusBadge status={msg.answer_status} />
                           <ModeBadge mode={msg.generation_mode} />
-                          {msg.model_used ? (
-                            <Badge variant="outline">{msg.model_used}</Badge>
-                          ) : null}
                         </div>
                         <span className="text-[10px] text-clinical-muted">
                           {formatDateTime(msg.created_at)}
                         </span>
                       </div>
 
-                      {msg.answer_status === "insufficient_evidence" ? (
-                        <div
-                          role="status"
-                          className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-clinical-warn-soft/70 px-3 py-2 text-xs text-amber-950"
-                        >
-                          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-clinical-warn" />
-                          <span>
-                            <strong>Insufficient evidence:</strong> CLARA could not verify this
-                            request from Patient #{subjectId}&apos;s available structured records.
-                          </span>
-                        </div>
-                      ) : null}
-
                       {msg.fallback_reason ? (
                         <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-[11px] text-amber-950">
-                          <strong>Fallback note:</strong> {msg.fallback_reason}
+                          Showing a structured summary directly from the chart ({msg.fallback_reason}).
                         </p>
                       ) : null}
 
-                      <p className="mt-3 whitespace-pre-line text-sm leading-relaxed text-clinical-ink">
-                        {msg.content}
-                      </p>
+                      {/* Direct Answer */}
+                      <div className="mt-3">
+                        <p className="whitespace-pre-line text-sm leading-relaxed text-clinical-ink">
+                          {cleanAnswer}
+                        </p>
+                      </div>
 
-                      {msg.direct_database_facts.length > 0 ? (
+                      {/* Key Findings */}
+                      {cleanFindings.length > 0 ? (
                         <div className="mt-3 rounded-lg border border-clinical-border/80 bg-clinical-bg/50 p-3">
                           <p className="text-[11px] font-semibold uppercase tracking-wide text-clinical-muted">
-                            Direct Database Facts
+                            Key Findings
                           </p>
-                          <ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-clinical-ink">
-                            {msg.direct_database_facts.slice(0, 5).map((fact, idx) => (
+                          <ul className="mt-1 list-disc space-y-1 pl-4 text-xs leading-relaxed text-clinical-ink">
+                            {cleanFindings.slice(0, 6).map((fact, idx) => (
                               <li key={idx}>{fact}</li>
                             ))}
                           </ul>
                         </div>
                       ) : null}
 
-                      {msg.missing_or_unavailable_information.length > 0 ? (
+                      {/* Notable Abnormal Results */}
+                      {abnormalResults.length > 0 ? (
+                        <div className="mt-2.5 rounded-lg border border-rose-200/80 bg-rose-50/45 p-2.5">
+                          <p className="flex items-center gap-1 text-[11px] font-semibold text-rose-900">
+                            <AlertTriangle className="h-3 w-3 text-rose-700" />
+                            Notable Abnormal Results &amp; Alerts
+                          </p>
+                          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-rose-950">
+                            {abnormalResults.map((item, idx) => (
+                              <li key={idx}>{item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+
+                      {/* Observed Trends */}
+                      {cleanTrends.length > 0 ? (
+                        <div className="mt-2.5 rounded-lg border border-teal-200/80 bg-clinical-accent-soft/35 p-2.5">
+                          <p className="flex items-center gap-1 text-[11px] font-semibold text-clinical-accent-dark">
+                            <TrendingUp className="h-3 w-3" />
+                            Observed Trends
+                          </p>
+                          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-clinical-ink">
+                            {cleanTrends.map((obs, idx) => (
+                              <li key={idx}>{obs}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+
+                      {/* Clinical Notes (filtered to exclude dataset boilerplate) */}
+                      {cleanNotes.length > 0 ? (
                         <div className="mt-2.5 rounded-lg border border-amber-200/80 bg-amber-50/40 p-2.5">
                           <p className="text-[11px] font-semibold text-clinical-warn">
-                            Unavailable / Missing Information
+                            Important Note
                           </p>
                           <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-clinical-muted">
-                            {msg.missing_or_unavailable_information.map((note, idx) => (
+                            {cleanNotes.map((note, idx) => (
                               <li key={idx}>{note}</li>
                             ))}
                           </ul>
                         </div>
                       ) : null}
 
+                      {/* Supporting Evidence */}
                       {msg.evidence.length > 0 || msg.cited_references.length > 0 ? (
                         <div className="mt-3">
                           <EvidenceList
                             evidence={msg.evidence}
                             citedReferences={msg.cited_references}
-                            title="Source References & DB Evidence"
+                            title="Supporting Evidence & Source Records"
                             defaultExpanded={false}
                           />
                         </div>
@@ -484,10 +518,7 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
               className="flex items-center gap-2.5 rounded-xl border border-teal-200 bg-white px-4 py-3 text-xs text-clinical-accent-dark shadow-xs"
             >
               <Loader2 className="h-4 w-4 animate-spin text-clinical-accent" />
-              <span>
-                Retrieving Patient #{subjectId} records and generating an evidence-grounded
-                response...
-              </span>
+              <span>Reviewing Patient #{subjectId}&apos;s records...</span>
             </div>
           ) : null}
 
@@ -555,8 +586,7 @@ export function PatientChatbotSection({ subjectId }: { subjectId: number }) {
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-clinical-muted">
             <span>
-              Strictly scoped to <code>subject_id={subjectId}</code> · Enter to send · Shift+Enter
-              for new line
+              Dedicated to Patient #{subjectId} · Enter to send · Shift+Enter for new line
             </span>
             <span>{input.trim().length}/500</span>
           </div>

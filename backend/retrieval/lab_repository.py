@@ -266,29 +266,29 @@ class LabTrendRepository:
         missing_notes: list[str] = []
         if total_count == 0:
             unit_consistency = "no_measurements"
-            missing_notes.append("No laboratory measurements recorded for this itemid within the requested filter.")
+            missing_notes.append("No results were recorded for this lab test in the selected period.")
         elif len(units_set) == 0:
             unit_consistency = "missing_units"
-            missing_notes.append("Measurement unit (valueuom) is missing on all records for this lab test.")
+            missing_notes.append("Measurement units were not recorded for these results.")
         elif len(units_set) == 1:
             unit_consistency = "consistent"
         else:
             unit_consistency = "mixed_units"
             missing_notes.append(
-                f"Multiple distinct units observed ({', '.join(units_set)}); numeric delta not computed across mixed units."
+                f"Results were recorded in different units ({', '.join(units_set)}), so overall change was not calculated."
             )
 
         if missing_numeric_count > 0:
             missing_notes.append(
-                f"{missing_numeric_count} record(s) have NULL valuenum (preserved without zero-imputation)."
+                f"{missing_numeric_count} result(s) did not include a numeric measurement."
             )
         if any(r.ref_range_lower is None and r.ref_range_upper is None for r in rows):
             missing_notes.append(
-                "One or more records lack source reference ranges; no synthetic clinical thresholds were invented."
+                "Reference ranges were not recorded for some results."
             )
         if duplicate_ts_rows > 0:
             missing_notes.append(
-                f"{duplicate_ts_rows} record(s) share identical collection timestamps and are preserved with has_duplicate_charttime=true."
+                f"{duplicate_ts_rows} result(s) were recorded at the same time."
             )
 
         earliest_ts = rows[0].charttime if rows else None

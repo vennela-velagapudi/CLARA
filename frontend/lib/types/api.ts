@@ -62,6 +62,25 @@ export interface LLMHealthResponse {
   detail: string | null;
 }
 
+export interface EmbeddingTableCoverage {
+  source_table: string;
+  eligible_count: number;
+  embedded_count: number;
+  distinct_patients: number;
+  coverage_pct: number;
+}
+
+export interface EmbeddingCoverageResponse {
+  embedding_model: string;
+  embedding_dimension: number;
+  total_eligible: number;
+  total_embedded: number;
+  total_coverage_pct: number;
+  distinct_patients_covered: number;
+  notes_module_available: boolean;
+  by_table: EmbeddingTableCoverage[];
+}
+
 export interface PatientSummaryItem {
   subject_id: number;
   gender: string;
@@ -71,6 +90,16 @@ export interface PatientSummaryItem {
   dod: string | null;
   admission_count: number;
   icu_stay_count: number;
+}
+
+export interface RecentPatientItem extends PatientSummaryItem {
+  activity_id: number;
+  last_opened_at: string;
+}
+
+export interface RecentPatientsResponse {
+  items: RecentPatientItem[];
+  total: number;
 }
 
 export interface PatientDomainCounts {
@@ -355,6 +384,7 @@ export interface ClinicianAnswerResponse {
   cited_references: string[];
   evidence: EvidenceItem[];
   dataset_limitations: string[];
+  retrieval_metadata?: Record<string, unknown> | null;
 }
 
 // --- Phase 3D Patient-Specific Persistent Chatbot ---

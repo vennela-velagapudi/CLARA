@@ -11,11 +11,17 @@ import {
 } from "@/lib/api/client";
 import { AuthProvider } from "@/lib/auth/AuthProvider";
 import { AuthContext } from "@/lib/auth/auth-context";
-import { sanitizeRedirectPath, type AuthContextValue, type AuthenticatedUser } from "@/lib/auth/types";
+import {
+  resolvePostLoginRedirect,
+  sanitizeRedirectPath,
+  type AuthContextValue,
+  type AuthenticatedUser,
+} from "@/lib/auth/types";
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 import { AppShell } from "@/components/layout/AppShell";
 import { PatientProfileView } from "@/components/patients/PatientProfileView";
 import LoginPage from "@/app/login/page";
+import DoctorSignupPage from "@/app/signup/page";
 
 const mockReplace = jest.fn();
 const mockPush = jest.fn();
@@ -76,6 +82,7 @@ function makeAuthCtx(overrides: Partial<AuthContextValue>): AuthContextValue {
     sessionVersion: 1,
     sessionMessage: null,
     login: jest.fn(),
+    registerDoctor: jest.fn(),
     logout: jest.fn().mockResolvedValue(undefined),
     logoutAll: jest.fn().mockResolvedValue(undefined),
     refreshSession: jest.fn().mockResolvedValue(true),
@@ -293,7 +300,7 @@ describe("Phase 6D Frontend Authentication, Cookies, CSRF & RBAC", () => {
     const logoutMock = jest.fn().mockResolvedValue(undefined);
     mockUsePathname.mockReturnValue("/patients/50001");
 
-    // Doctor view
+    // Doctor view: strictly clinical workspace, zero admin or technical jargon
     const { rerender } = render(
       <AuthContext.Provider value={makeAuthCtx({ user: DOCTOR_USER, logout: logoutMock })}>
         <AppShell>
@@ -301,28 +308,61 @@ describe("Phase 6D Frontend Authentication, Cookies, CSRF & RBAC", () => {
         </AppShell>
       </AuthContext.Provider>,
     );
-    expect(screen.getByRole("link", { name: /Assigned Patients/i })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /^Dashboard$/i }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole("link", { name: /Assigned Patients/i })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Handoff Summary/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Clinical Assistant/i })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /Admin Console/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /User Management/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /System Health/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Security Overview/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/PostgreSQL/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/pgvector/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Ollama/i)).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /Sign Out/i }));
+    expect(screen.getByRole("button", { name: /^Sign Out$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Sign out all devices/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Sign OutAll/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Sign Out$/i }));
     expect(logoutMock).toHaveBeenCalledTimes(1);
 
-    // Admin view
+    // Admin view: dedicated 8-section Admin Dashboard navigation
+    mockUsePathname.mockReturnValue("/admin");
+    mockGetSearchParam.mockReturnValue("health");
     rerender(
       <AuthContext.Provider value={makeAuthCtx({ user: ADMIN_USER })}>
         <AppShell>
-          <div>Clinical View</div>
+          <div>Admin View</div>
         </AppShell>
       </AuthContext.Provider>,
     );
-    expect(screen.getByRole("link", { name: /All Patients/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Admin Console/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Security Overview/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /^Overview$/i })).toHaveAttribute(
+      "href",
+      "/admin?section=overview",
+    );
+    expect(screen.getByRole("link", { name: /User Management/i })).toHaveAttribute(
+      "href",
+      "/admin?section=users",
+    );
+    expect(screen.getByRole("link", { name: /Patient Management/i })).toHaveAttribute(
+      "href",
+      "/admin?section=patients",
+    );
+    expect(screen.getByRole("link", { name: /Doctor Assignments/i })).toHaveAttribute(
+      "href",
+      "/admin?section=assignments",
+    );
+    expect(screen.getByRole("link", { name: /System Health/i })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByRole("link", { name: /AI & Retrieval/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Security & Audit/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /System & Compliance/i })).toBeInTheDocument();
 
-    // Auditor view (read-only: hides Handoff Summary, Clinical Assistant, and Admin Console)
+    // Auditor view (read-only: hides Handoff Summary, Clinical Assistant, and all Admin links)
+    mockUsePathname.mockReturnValue("/patients/50001");
+    mockGetSearchParam.mockReturnValue(null);
     rerender(
       <AuthContext.Provider value={makeAuthCtx({ user: AUDITOR_USER })}>
         <AppShell>
@@ -330,9 +370,10 @@ describe("Phase 6D Frontend Authentication, Cookies, CSRF & RBAC", () => {
         </AppShell>
       </AuthContext.Provider>,
     );
-    expect(screen.getByRole("link", { name: /Authorized Patients/i })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /^Dashboard$/i }).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole("link", { name: /Security Overview/i })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /Admin Console/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /User Management/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /System Health/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Handoff Summary/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Clinical Assistant/i })).not.toBeInTheDocument();
   });
@@ -373,5 +414,173 @@ describe("Phase 6D Frontend Authentication, Cookies, CSRF & RBAC", () => {
       </AuthContext.Provider>,
     );
     await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(callsBeforeSwitch));
+  });
+
+  it("renders clinical login copy without exposing internal token/CSRF text, and provides administrator recovery/access guidance instead of public signup", async () => {
+    const user = userEvent.setup();
+    global.fetch = jest.fn(async () => jsonResponse(401, { detail: "No session" })) as unknown as typeof fetch;
+
+    render(
+      <AuthProvider>
+        <LoginPage />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: /Welcome back/i })).toBeInTheDocument();
+    expect(screen.getByText("Sign in to access your clinical workspace.")).toBeInTheDocument();
+    expect(screen.getByText("Secure Clinical Access")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Sign in using your CLARA account credentials. Access is provided by your CLARA administrator.",
+      ),
+    ).toBeInTheDocument();
+
+    // Must not expose internal implementation details, and provides Doctor Account link to /signup
+    expect(screen.queryByText(/HttpOnly/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/CSRF/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Access tokens are held in memory/i)).not.toBeInTheDocument();
+    const signupLink = screen.getByRole("link", { name: /Create Doctor Account/i });
+    expect(signupLink).toHaveAttribute("href", "/signup");
+
+    // Forgot password & Contact Administrator inline guidance toggles
+    await user.click(screen.getByRole("button", { name: /Forgot password\?/i }));
+    expect(screen.getByText(/Password Recovery/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Contact Administrator/i }));
+    expect(screen.getByText(/Administrator & Auditor Provisioning/i)).toBeInTheDocument();
+  });
+
+  it("validates email/password fields accessibly, shows loading state during sign-in, and remembers only email when explicitly opted in", async () => {
+    const user = userEvent.setup();
+    let resolveLogin!: (value: ReturnType<typeof jsonResponse>) => void;
+    const loginPromise = new Promise<ReturnType<typeof jsonResponse>>((resolve) => {
+      resolveLogin = resolve;
+    });
+
+    global.fetch = jest.fn(async (url: string) => {
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(401, { detail: "No session" });
+      if (url.endsWith("/api/v1/auth/login")) return loginPromise;
+      if (url.endsWith("/api/v1/auth/me")) return jsonResponse(200, ADMIN_USER);
+      return jsonResponse(404, {});
+    }) as unknown as typeof fetch;
+
+    render(
+      <AuthProvider>
+        <LoginPage />
+      </AuthProvider>,
+    );
+
+    const submitBtn = await screen.findByRole("button", { name: /^Sign In$/i });
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
+
+    // Empty submit triggers accessible inline validation
+    await user.click(submitBtn);
+    expect(screen.getByLabelText(/Email Address/i)).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByLabelText("Password")).toHaveAttribute("aria-invalid", "true");
+
+    // Fill valid admin credentials and opt in to remember email
+    await user.type(screen.getByLabelText(/Email Address/i), "admin@hospital.org");
+    await user.type(screen.getByLabelText("Password"), "AdminStrong!2026#");
+    await user.click(screen.getByLabelText(/Remember email on this device/i));
+
+    await user.click(submitBtn);
+
+    // Loading state displayed while authenticating
+    expect(await screen.findByRole("button", { name: /Signing in\.\.\./i })).toBeDisabled();
+
+    resolveLogin(
+      jsonResponse(200, {
+        access_token: "admin-mem-jwt",
+        token_type: "bearer",
+        expires_in: 900,
+        refresh_expires_in: 604800,
+        session_id: "sess-admin-1",
+        csrf_token: "csrf-admin-1",
+        user: ADMIN_USER,
+      }),
+    );
+
+    // Admin role redirects to /admin by default when no `next` param is supplied
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/admin"));
+
+    // Only the non-sensitive email is stored in localStorage (zero tokens/passwords)
+    expect(localStorage.getItem("clara_remembered_email")).toBe("admin@hospital.org");
+    expect(localStorage.length).toBe(1);
+    expect(sessionStorage.length).toBe(0);
+    expect(JSON.stringify(localStorage)).not.toContain("admin-mem-jwt");
+    expect(JSON.stringify(localStorage)).not.toContain("AdminStrong");
+  });
+
+  it("resolves role-based default redirects for doctor, admin, and auditor while honoring safe next paths", () => {
+    expect(resolvePostLoginRedirect(null, "doctor")).toBe("/dashboard");
+    expect(resolvePostLoginRedirect(null, "admin")).toBe("/admin");
+    expect(resolvePostLoginRedirect(null, "auditor")).toBe("/security");
+    expect(resolvePostLoginRedirect("/patients/10001", "doctor")).toBe("/patients/10001");
+    expect(resolvePostLoginRedirect("https://evil.example/steal", "admin")).toBe("/admin");
+    expect(resolvePostLoginRedirect("/signup", "doctor")).toBe("/dashboard");
+  });
+
+  it("validates Doctor Signup form fields, rejects mismatched/weak passwords and duplicates, and registers + redirects to /dashboard without role selection", async () => {
+    const user = userEvent.setup();
+    let regAttempt = 0;
+
+    global.fetch = jest.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(401, { detail: "No session" });
+      if (url.endsWith("/api/v1/auth/register")) {
+        regAttempt += 1;
+        const parsed = JSON.parse(String(init?.body ?? "{}"));
+        // Never sends role field from frontend
+        expect(parsed).not.toHaveProperty("role");
+        if (regAttempt === 1) {
+          return jsonResponse(409, { detail: "An account with this email address already exists." });
+        }
+        return jsonResponse(201, {
+          access_token: "new-doc-jwt-999",
+          token_type: "bearer",
+          expires_in: 900,
+          refresh_expires_in: 604800,
+          session_id: "sess-new-doc",
+          csrf_token: "csrf-new-doc",
+          user: DOCTOR_USER,
+        });
+      }
+      if (url.endsWith("/api/v1/auth/me")) return jsonResponse(200, DOCTOR_USER);
+      return jsonResponse(404, {});
+    }) as unknown as typeof fetch;
+
+    render(
+      <AuthProvider>
+        <DoctorSignupPage />
+      </AuthProvider>,
+    );
+
+    const submitBtn = await screen.findByRole("button", { name: /^Create Doctor Account$/i });
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
+
+    // Zero role selector exists on signup page
+    expect(screen.queryByLabelText(/Role/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Sign in/i })).toHaveAttribute("href", "/login");
+
+    // Client-side validation catches empty fields & password mismatch
+    await user.type(screen.getByLabelText(/Full Name/i), "Dr. Maya Patel");
+    await user.type(screen.getByLabelText(/Email Address/i), "dr.patel@hospital.org");
+    await user.type(screen.getByLabelText(/Department/i), "Internal Medicine");
+    await user.type(screen.getByLabelText(/^Password$/i), "ClaraDoctor!2026#");
+    await user.type(screen.getByLabelText(/^Confirm Password$/i), "DifferentPass!2026#");
+    await user.click(submitBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Passwords do not match/i);
+
+    // Fix confirm password -> first attempt receives 409 duplicate email
+    await user.clear(screen.getByLabelText(/^Confirm Password$/i));
+    await user.type(screen.getByLabelText(/^Confirm Password$/i), "ClaraDoctor!2026#");
+    await user.click(submitBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/already exists/i);
+
+    // Second attempt succeeds -> redirects to /dashboard, tokens strictly in memory
+    await user.click(submitBtn);
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/dashboard"));
+    expect(getInMemoryAccessToken()).toBe("new-doc-jwt-999");
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
   });
 });

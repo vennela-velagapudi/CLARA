@@ -17,6 +17,15 @@ from backend.core.exceptions import LLMServiceError
 from backend.core.logging import get_logger
 from backend.llm.ollama_client import OllamaClient
 from backend.llm.summary_prompt import SUMMARY_SYSTEM_PROMPT, build_summary_user_prompt
+from backend.retrieval.clinical_formatters import (
+    filter_user_facing_notes,
+    format_admission_type,
+    format_clinical_datetime,
+    format_discharge_location,
+    format_gender,
+    format_lab_value,
+    format_medication_window,
+)
 from backend.retrieval.clinical_repository import ClinicalRepository
 from backend.schemas.common import SourceReference
 from backend.schemas.summary import LongitudinalSummaryResponse, StructuredClinicalSummary
@@ -201,49 +210,60 @@ class LongitudinalSummaryService:
         }
 
         all_ref_strings = [f"{r.table}:{r.record_id}" for r in refs]
+        gender_label = format_gender(detail.gender)
         deterministic = StructuredClinicalSummary(
             overview=(
-                f"Patient {detail.subject_id} ({detail.gender}, anchor_age {detail.anchor_age}, "
-                f"{detail.anchor_year_group}) has {detail.domain_counts.admissions} recorded hospital "
-                f"admission(s) and {detail.domain_counts.icustays} ICU stay(s) in MIMIC-IV Demo 2.2."
+                f"Patient #{detail.subject_id} ({gender_label}, age {detail.anchor_age}) has "
+                f"{detail.domain_counts.admissions} recorded hospital stay(s) and "
+                f"{detail.domain_counts.icustays} ICU stay(s)."
             ),
             key_admissions=[
                 (
-                    f"Admission hadm_id={a.hadm_id} ({a.admission_type}): "
-                    f"{a.admittime.isoformat()} to {a.dischtime.isoformat()}, "
-                    f"discharge={a.discharge_location or 'not recorded'} [{a.source_reference}]"
+                    f"{format_admission_type(a.admission_type)} hospital stay from "
+                    f"{format_clinical_datetime(a.admittime)} to {format_clinical_datetime(a.dischtime)}"
+                    + (
+                        f", discharged to {format_discharge_location(a.discharge_location)}"
+                        if format_discharge_location(a.discharge_location)
+                        else ""
+                    )
+                    + f" [{a.source_reference}]"
                 )
                 for a in admissions
             ],
             key_diagnoses=[
-                f"ICD-{d.icd_version} {d.icd_code}: {d.long_title} (hadm_id={d.hadm_id}) [{d.source_reference}]"
+                f"{d.long_title} (ICD-{d.icd_version} {d.icd_code}) [{d.source_reference}]"
                 for d in diagnoses
             ],
             key_medications=[
                 (
-                    f"{m.drug} ({m.dose_val_rx or 'dose n/a'} {m.dose_unit_rx or ''}, "
-                    f"route={m.route or 'n/a'}, start={m.starttime.isoformat()}) [{m.source_reference}]"
+                    f"Past medication order: {m.drug}"
+                    + (f" ({m.dose_val_rx} {m.dose_unit_rx or ''})".strip() if m.dose_val_rx else "")
+                    + (f", {m.route}" if m.route else "")
+                    + f" — {format_medication_window(m.starttime, m.stoptime, is_stoptime_before_starttime=m.is_stoptime_before_starttime)} "
+                    f"[{m.source_reference}]"
                 ).strip()
                 for m in medications
             ],
             key_laboratory_findings=[
                 (
-                    f"{lb.label or f'itemid={lb.itemid}'}: {lb.value or 'n/a'} {lb.valueuom or ''} "
-                    f"(flag={lb.flag or 'none'}, time={lb.charttime.isoformat()}) [{lb.source_reference}]"
+                    f"{lb.label or 'Lab test'}: "
+                    f"{format_lab_value(value=lb.value, valuenum=lb.valuenum, valueuom=lb.valueuom)[0]}"
+                    + (f" (flagged {lb.flag})" if lb.flag else "")
+                    + f" on {format_clinical_datetime(lb.charttime)} [{lb.source_reference}]"
                 ).strip()
                 for lb in labs
             ],
             key_procedures_and_icu=[
                 *[
-                    f"ICU stay {s.stay_id} ({s.first_careunit}, {s.los:.2f}d, {s.intime.isoformat()}) [{s.source_reference}]"
+                    f"ICU stay in {s.first_careunit} ({s.los:.1f} days, {format_clinical_datetime(s.intime)}) [{s.source_reference}]"
                     for s in icu_stays
                 ],
                 *[
-                    f"Procedure {pr.description} ({pr.event_date_or_time.isoformat()}) [{pr.source_reference}]"
+                    f"Procedure: {pr.description} ({format_clinical_datetime(pr.event_date_or_time)}) [{pr.source_reference}]"
                     for pr in procedures
                 ],
             ],
-            documented_missing_information=list(detail.missing_data_notices),
+            documented_missing_information=[],
             source_references=all_ref_strings,
         )
 
@@ -283,11 +303,9 @@ class LongitudinalSummaryService:
                 grounded_refs = sorted(allowed_ref_set)
             llm_summary.source_references = grounded_refs
 
-            # Always ensure absence of note/ module is explicitly preserved.
-            if not any("note" in item.lower() for item in llm_summary.documented_missing_information):
-                llm_summary.documented_missing_information.append(
-                    "MIMIC-IV Clinical Database Demo 2.2 has no note/ module; discharge summaries and radiology notes are not available."
-                )
+            llm_summary.documented_missing_information = filter_user_facing_notes(
+                llm_summary.documented_missing_information
+            )
 
             return LongitudinalSummaryResponse(
                 subject_id=subject_id,

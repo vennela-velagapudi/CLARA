@@ -37,6 +37,7 @@ from backend.schemas.admin import (
     SecurityAccountOverviewResponse,
 )
 from backend.schemas.common import PaginatedResponse, PaginationMeta
+from backend.services.assignment_provisioning import assign_all_demo_patients_to_doctor
 from backend.services.audit_service import AuditService
 
 logger = get_logger("admin")
@@ -192,16 +193,26 @@ class AdminAccountService:
             is_active=payload.is_active,
         )
         self.db.add(user)
+        self.db.flush()
+        now = _utc_now()
+        assigned_demo_patients = 0
+        if role == Role.DOCTOR.value and self.settings.auto_assign_demo_patients_on_signup:
+            assigned_demo_patients = assign_all_demo_patients_to_doctor(
+                self.db,
+                doctor_user_id=user.user_id,
+                assigned_by_user_id=actor.user_id,
+                now=now,
+            )
         self.db.commit()
         self.db.refresh(user)
 
-        now = _utc_now()
         logger.info(
-            "Admin created account (actor_user_id=%s, target_user_id=%s, role=%s, is_active=%s).",
+            "Admin created account (actor_user_id=%s, target_user_id=%s, role=%s, is_active=%s, auto_assigned=%s).",
             actor.user_id,
             user.user_id,
             user.role,
             user.is_active,
+            assigned_demo_patients,
         )
         self.audit.record_event(
             action="admin.user.created",

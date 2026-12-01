@@ -29,6 +29,7 @@ import type {
   DatabaseHealthResponse,
   DiagnosisItem,
   DoctorPatientAssignmentResponse,
+  EmbeddingCoverageResponse,
   HandoffSummaryResponse,
   LLMHealthResponse,
   LabCatalogItem,
@@ -45,6 +46,8 @@ import type {
   PatientDetailResponse,
   PatientSummaryItem,
   ProcedureItem,
+  RecentPatientItem,
+  RecentPatientsResponse,
   SecurityAccountOverviewResponse,
   TimelineEventItem,
 } from "@/lib/types/api";
@@ -296,6 +299,29 @@ export async function loginClinician(
   return data;
 }
 
+export async function registerDoctorAccount(payload: {
+  full_name: string;
+  email: string;
+  password: string;
+  department?: string | null;
+}): Promise<AuthSessionResponse> {
+  const data = await requestJson<AuthSessionResponse>(
+    "/api/v1/auth/register",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        full_name: payload.full_name,
+        email: payload.email,
+        password: payload.password,
+        department: payload.department ?? null,
+      }),
+    },
+    { skipAuthHeader: true, skipRefreshRetry: true },
+  );
+  setInMemoryAuthTokens(data.access_token, data.csrf_token);
+  return data;
+}
+
 /**
  * Single-flight refresh backed by the HttpOnly refresh cookie + X-CSRF-Token header.
  * Simultaneous callers share the exact same in-flight refresh promise.
@@ -477,6 +503,24 @@ export function listAdminAssignments(params?: {
   );
 }
 
+export function listAdminUserAssignments(
+  userId: number,
+  params?: {
+    limit?: number;
+    offset?: number;
+    is_active?: boolean | null;
+  },
+): Promise<PaginatedResponse<DoctorPatientAssignmentResponse>> {
+  const qs = buildQuery({
+    limit: params?.limit ?? 50,
+    offset: params?.offset ?? 0,
+    is_active: params?.is_active ?? undefined,
+  });
+  return requestJson<PaginatedResponse<DoctorPatientAssignmentResponse>>(
+    `/api/v1/admin/users/${userId}/assignments${qs}`,
+  );
+}
+
 export function createAdminAssignment(
   payload: AdminCreateAssignmentRequest,
 ): Promise<DoctorPatientAssignmentResponse> {
@@ -515,6 +559,10 @@ export function getLLMHealth(): Promise<LLMHealthResponse> {
   return requestJson<LLMHealthResponse>("/api/v1/health/llm");
 }
 
+export function getEmbeddingHealth(): Promise<EmbeddingCoverageResponse> {
+  return requestJson<EmbeddingCoverageResponse>("/api/v1/health/embeddings");
+}
+
 // --- Patients & Clinical Domains ---
 
 export function listPatients(params?: {
@@ -528,6 +576,21 @@ export function listPatients(params?: {
     gender: params?.gender ?? undefined,
   });
   return requestJson<PaginatedResponse<PatientSummaryItem>>(`/api/v1/patients${qs}`);
+}
+
+export function getRecentPatients(params?: {
+  limit?: number;
+}): Promise<RecentPatientsResponse> {
+  const qs = buildQuery({
+    limit: params?.limit ?? 6,
+  });
+  return requestJson<RecentPatientsResponse>(`/api/v1/patients/recent${qs}`);
+}
+
+export function recordPatientOpen(subjectId: number): Promise<RecentPatientItem> {
+  return requestJson<RecentPatientItem>(`/api/v1/patients/${subjectId}/open`, {
+    method: "POST",
+  });
 }
 
 export function getPatientDetail(subjectId: number): Promise<PatientDetailResponse> {

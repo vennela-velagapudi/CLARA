@@ -10,6 +10,7 @@ import {
   logoutAllClinicianSessions,
   logoutClinician,
   refreshAuthSession,
+  registerDoctorAccount,
 } from "@/lib/api/client";
 import { AuthContext } from "@/lib/auth/auth-context";
 import type { AuthStatus, AuthenticatedUser } from "@/lib/auth/types";
@@ -100,6 +101,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return verifiedProfile;
   }, []);
 
+  const registerDoctor = useCallback(
+    async (payload: {
+      full_name: string;
+      email: string;
+      password: string;
+      department?: string | null;
+    }): Promise<AuthenticatedUser> => {
+      setSessionMessage(null);
+      const issued = await registerDoctorAccount(payload);
+      let verifiedProfile = issued.user;
+      try {
+        verifiedProfile = await getCurrentClinicianProfile();
+      } catch {
+        clearInMemoryAuthTokens();
+        throw new Error("Account created, but unable to verify clinician session. Please sign in.");
+      }
+      if (mountedRef.current) {
+        setUser(verifiedProfile);
+        setStatus("authenticated");
+        setSessionVersion((v) => v + 1);
+      }
+      return verifiedProfile;
+    },
+    [],
+  );
+
   const logout = useCallback(async (): Promise<void> => {
     try {
       await logoutClinician();
@@ -135,6 +162,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       sessionVersion,
       sessionMessage,
       login,
+      registerDoctor,
       logout,
       logoutAll,
       refreshSession,
@@ -146,6 +174,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       sessionVersion,
       sessionMessage,
       login,
+      registerDoctor,
       logout,
       logoutAll,
       refreshSession,

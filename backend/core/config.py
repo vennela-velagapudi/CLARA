@@ -45,9 +45,28 @@ class AppSettings(BaseSettings):
         default="nomic-embed-text:latest",
         alias="OLLAMA_EMBEDDING_MODEL",
     )
-    ollama_num_ctx: int = Field(default=6144, ge=2048, le=32768, alias="OLLAMA_NUM_CTX")
-    ollama_num_predict: int = Field(default=1024, ge=256, le=4096, alias="OLLAMA_NUM_PREDICT")
-    llm_timeout_seconds: float = Field(default=60.0, alias="LLM_TIMEOUT_SECONDS")
+    ollama_num_ctx: int = Field(default=4096, ge=2048, le=32768, alias="OLLAMA_NUM_CTX")
+    ollama_num_predict: int = Field(default=700, ge=128, le=4096, alias="OLLAMA_NUM_PREDICT")
+    ollama_qa_num_predict: int = Field(
+        default=700,
+        ge=256,
+        le=2048,
+        alias="OLLAMA_QA_NUM_PREDICT",
+    )
+    ollama_handoff_num_predict: int = Field(
+        default=768,
+        ge=256,
+        le=2048,
+        alias="OLLAMA_HANDOFF_NUM_PREDICT",
+    )
+    ollama_keep_alive: str = Field(default="15m", alias="OLLAMA_KEEP_ALIVE")
+    llm_connect_timeout_seconds: float = Field(
+        default=10.0,
+        ge=1.0,
+        le=60.0,
+        alias="LLM_CONNECT_TIMEOUT_SECONDS",
+    )
+    llm_timeout_seconds: float = Field(default=90.0, alias="LLM_TIMEOUT_SECONDS")
     enable_deterministic_fallback: bool = Field(
         default=True,
         alias="ENABLE_DETERMINISTIC_FALLBACK",
@@ -65,10 +84,10 @@ class AppSettings(BaseSettings):
         default=0.35,
         alias="HYBRID_VECTOR_SIMILARITY_THRESHOLD",
     )
-    hybrid_default_sql_limit: int = Field(default=12, alias="HYBRID_DEFAULT_SQL_LIMIT")
-    hybrid_default_vector_top_k: int = Field(default=10, alias="HYBRID_DEFAULT_VECTOR_TOP_K")
-    hybrid_max_fused_items: int = Field(default=24, alias="HYBRID_MAX_FUSED_ITEMS")
-    hybrid_max_context_chars: int = Field(default=10000, alias="HYBRID_MAX_CONTEXT_CHARS")
+    hybrid_default_sql_limit: int = Field(default=8, alias="HYBRID_DEFAULT_SQL_LIMIT")
+    hybrid_default_vector_top_k: int = Field(default=6, alias="HYBRID_DEFAULT_VECTOR_TOP_K")
+    hybrid_max_fused_items: int = Field(default=10, alias="HYBRID_MAX_FUSED_ITEMS")
+    hybrid_max_context_chars: int = Field(default=3600, alias="HYBRID_MAX_CONTEXT_CHARS")
 
     # Authentication foundation (Phase 6A clinician JWT + refresh-session auth)
     api_auth_enabled: bool = Field(default=False, alias="API_AUTH_ENABLED")
@@ -160,6 +179,16 @@ class AppSettings(BaseSettings):
         ge=1,
         le=500,
         alias="RATE_LIMIT_PASSWORD_CHANGE_PER_HOUR",
+    )
+    rate_limit_register_per_hour: int = Field(
+        default=20,
+        ge=1,
+        le=500,
+        alias="RATE_LIMIT_REGISTER_PER_HOUR",
+    )
+    auto_assign_demo_patients_on_signup: bool = Field(
+        default=True,
+        alias="AUTO_ASSIGN_DEMO_PATIENTS_ON_SIGNUP",
     )
     rate_limit_admin_write_per_minute: int = Field(
         default=60,

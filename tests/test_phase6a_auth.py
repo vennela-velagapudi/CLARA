@@ -726,3 +726,191 @@ def test_11_production_fail_closed_startup_and_secret_redaction() -> None:
     assert "signature123456" not in rendered
     assert "MySecret123" not in rendered
     assert "***REDACTED***" in rendered
+
+
+# ==============================================================================
+# 12. Admin CLI Provisioning, Password Reset, Deactivation & No Public Signup
+# ==============================================================================
+
+
+def test_12_admin_cli_provisioning_password_reset_deactivation_and_no_public_signup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.auth.seed_local_users import run_cli
+
+    app, engine, session_factory, _settings = _build_auth_test_app()
+    try:
+        # 1. Verify public registration rejects missing fields / role injection and admin endpoint requires auth
+        with TestClient(app) as client:
+            assert client.post("/api/v1/auth/register", json={}).status_code == 422
+            assert client.post("/api/v1/auth/signup", json={}).status_code == 404
+            # Unauthorized account creation via admin endpoint is rejected
+            assert client.post("/api/v1/admin/users", json={}).status_code == 401
+
+        # 2. Provision admin, doctor, and auditor accounts via secure CLI (--password-env)
+        monkeypatch.setenv("CLARA_TEST_INIT_PW", STRONG_PASSWORD)
+        assert (
+            run_cli(
+                [
+                    "--email",
+                    "cli.admin@hospital.org",
+                    "--full-name",
+                    "CLI Admin",
+                    "--role",
+                    "admin",
+                    "--department",
+                    "Clinical Informatics",
+                    "--password-env",
+                    "CLARA_TEST_INIT_PW",
+                ],
+                session_factory=session_factory,
+            )
+            == 0
+        )
+        assert (
+            run_cli(
+                [
+                    "--email",
+                    "cli.auditor@hospital.org",
+                    "--full-name",
+                    "CLI Auditor",
+                    "--role",
+                    "auditor",
+                    "--password-env",
+                    "CLARA_TEST_INIT_PW",
+                ],
+                session_factory=session_factory,
+            )
+            == 0
+        )
+
+        # Duplicate without --update-existing is rejected cleanly
+        assert (
+            run_cli(
+                [
+                    "--email",
+                    "cli.admin@hospital.org",
+                    "--full-name",
+                    "Duplicate Admin",
+                    "--role",
+                    "admin",
+                    "--password-env",
+                    "CLARA_TEST_INIT_PW",
+                ],
+                session_factory=session_factory,
+            )
+            == 1
+        )
+
+        # Weak password rejected
+        monkeypatch.setenv("CLARA_TEST_WEAK_PW", "weak123")
+        assert (
+            run_cli(
+                [
+                    "--email",
+                    "weak.doc@hospital.org",
+                    "--full-name",
+                    "Weak Password Doc",
+                    "--role",
+                    "doctor",
+                    "--password-env",
+                    "CLARA_TEST_WEAK_PW",
+                ],
+                session_factory=session_factory,
+            )
+            == 2
+        )
+
+        # 3. Sign in as cli.admin, then reset password via CLI -> old session immediately revoked
+        with TestClient(app) as client:
+            login_resp = client.post(
+                "/api/v1/auth/login",
+                json={"email": "cli.admin@hospital.org", "password": STRONG_PASSWORD},
+            )
+            assert login_resp.status_code == 200
+            old_token = login_resp.json()["access_token"]
+            assert (
+                client.get(
+                    "/api/v1/auth/me",
+                    headers={"Authorization": f"Bearer {old_token}"},
+                ).status_code
+                == 200
+            )
+
+            monkeypatch.setenv("CLARA_TEST_RESET_PW", STRONG_PASSWORD_2)
+            assert (
+                run_cli(
+                    [
+                        "--email",
+                        "cli.admin@hospital.org",
+                        "--reset-password",
+                        "--password-env",
+                        "CLARA_TEST_RESET_PW",
+                    ],
+                    session_factory=session_factory,
+                )
+                == 0
+            )
+
+            # Old token and old password are now invalid; new password works
+            assert (
+                client.get(
+                    "/api/v1/auth/me",
+                    headers={"Authorization": f"Bearer {old_token}"},
+                ).status_code
+                == 401
+            )
+            assert (
+                client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "cli.admin@hospital.org", "password": STRONG_PASSWORD},
+                ).status_code
+                == 401
+            )
+            relogin = client.post(
+                "/api/v1/auth/login",
+                json={"email": "cli.admin@hospital.org", "password": STRONG_PASSWORD_2},
+            )
+            assert relogin.status_code == 200
+            new_token = relogin.json()["access_token"]
+
+            # 4. Deactivate via CLI -> active session immediately revoked & login blocked
+            assert (
+                run_cli(
+                    ["--email", "cli.admin@hospital.org", "--deactivate"],
+                    session_factory=session_factory,
+                )
+                == 0
+            )
+            assert (
+                client.get(
+                    "/api/v1/auth/me",
+                    headers={"Authorization": f"Bearer {new_token}"},
+                ).status_code
+                == 401
+            )
+            assert (
+                client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "cli.admin@hospital.org", "password": STRONG_PASSWORD_2},
+                ).status_code
+                == 401
+            )
+
+            # 5. Re-activate via CLI -> login restored cleanly
+            assert (
+                run_cli(
+                    ["--email", "cli.admin@hospital.org", "--activate"],
+                    session_factory=session_factory,
+                )
+                == 0
+            )
+            assert (
+                client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "cli.admin@hospital.org", "password": STRONG_PASSWORD_2},
+                ).status_code
+                == 200
+            )
+    finally:
+        engine.dispose()

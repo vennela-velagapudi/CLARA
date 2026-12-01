@@ -353,6 +353,24 @@ def rate_limit_refresh(
     apply_rate_limit_headers(response, decision)
 
 
+def rate_limit_register(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
+) -> None:
+    """Rate limit public doctor self-registration attempts per client IP."""
+    limiter = SharedRateLimiter(db=db, settings=settings)
+    ip = extract_client_ip(request)
+    decision = limiter.check_and_consume(
+        bucket_key=f"register:ip:{ip}",
+        limit=settings.rate_limit_register_per_hour,
+        window_seconds=3600,
+        scope_label="auth_register",
+    )
+    apply_rate_limit_headers(response, decision)
+
+
 def rate_limit_password_change(
     request: Request,
     response: Response,

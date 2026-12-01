@@ -73,7 +73,7 @@ describe("HandoffSummaryView", () => {
     render(<HandoffSummaryView subjectId={50004} />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Deterministic SQL Fallback/i)).toBeInTheDocument();
+      expect(screen.getByText("Structured Summary")).toBeInTheDocument();
     });
 
     expect(
@@ -82,17 +82,25 @@ describe("HandoffSummaryView", () => {
     expect(
       screen.getByText(/do not confirm active home medications/i),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Derived Longitudinal Observations/i)).toBeInTheDocument();
+    expect(screen.getByText(/Laboratory Findings & Trends/i)).toBeInTheDocument();
+    expect(screen.getByText(/Observed Trends/i)).toBeInTheDocument();
     expect(screen.getByText(/ICD-10 I10: Essential hypertension/i)).toBeInTheDocument();
+
+    // Empty sections and dataset limitations are completely omitted from handoff view
+    expect(screen.queryByText(/^ICU Stays$/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Procedures$/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/MIMIC-IV/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Dataset Limitations/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no pgvector/i)).not.toBeInTheDocument();
 
     // Evidence starts collapsed and expands on click
     expect(screen.queryByText("hosp_admissions:hadm_id=91001")).not.toBeInTheDocument();
     const toggleBtn = screen.getByRole("button", {
-      name: /Traceable Database Evidence for Handoff Summary/i,
+      name: /Supporting Evidence & Source Records/i,
     });
     await user.click(toggleBtn);
 
     expect(screen.getByText("hosp_admissions:hadm_id=91001")).toBeInTheDocument();
-    expect(screen.getByText(/Cited in summary/i)).toBeInTheDocument();
+    expect(screen.getByText(/^Cited$/i)).toBeInTheDocument();
   });
 });

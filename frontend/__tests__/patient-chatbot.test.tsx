@@ -201,7 +201,7 @@ describe("PatientChatbotSection", () => {
         session_id: 10,
         subject_id: 100,
         role: "assistant",
-        content: "Insufficient evidence: no clinical note/ module exists in MIMIC-IV Demo 2.2.",
+        content: "There are no discharge summaries or clinical notes on file for this patient.",
         answer_status: "insufficient_evidence",
         generation_mode: "insufficient_evidence_guard",
         model_used: null,
@@ -239,11 +239,13 @@ describe("PatientChatbotSection", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(/Temporary local error/i);
     });
 
-    // Retry succeeds -> renders insufficient-evidence response
+    // Retry succeeds -> renders natural response and hides dataset notices
     await user.click(screen.getByRole("button", { name: /Retry/i }));
     expect(
-      await screen.findByText(/Insufficient evidence: no clinical note\/ module exists/i),
+      await screen.findByText(/There are no discharge summaries or clinical notes on file for this patient/i),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/MIMIC-IV/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/note\/ module/i)).not.toBeInTheDocument();
 
     // Clear Chat with confirmation
     await user.click(screen.getByRole("button", { name: /Clear Chat/i }));

@@ -1067,3 +1067,48 @@ class RateLimitBucket(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+
+class DoctorRecentPatient(Base):
+    """Per-clinician persistent record of recently opened patient profiles.
+
+    - Enforces uniqueness on `(doctor_user_id, subject_id)` so repeated visits update
+      `last_opened_at` in place without creating duplicate entries.
+    - Strictly scoped to the authenticated clinician (`doctor_user_id`).
+    """
+
+    __tablename__ = "doctor_recent_patients"
+    __table_args__ = (
+        UniqueConstraint(
+            "doctor_user_id",
+            "subject_id",
+            name="uq_doctor_recent_patients_doctor_subject",
+        ),
+        Index(
+            "ix_doctor_recent_patients_doctor_opened",
+            "doctor_user_id",
+            "last_opened_at",
+        ),
+        Index("ix_doctor_recent_patients_subject_id", "subject_id"),
+    )
+
+    activity_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    doctor_user_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("patients.subject_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    last_opened_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
