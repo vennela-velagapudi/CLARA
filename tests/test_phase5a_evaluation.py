@@ -198,9 +198,12 @@ def robustness_client():
         )
         db.commit()
 
+    from backend.core.security import AuthContext, require_clinical_access
+
     settings = AppSettings(
         app_env="production",  # Ensures DB errors never leak internal exception text
-        api_auth_enabled=False,
+        api_auth_enabled=True,
+        jwt_secret_key="synthetic-phase5a-robustness-test-secret-32chars!",
         allow_external_llm=False,
         enable_deterministic_fallback=True,
         ollama_base_url="http://127.0.0.1:11434",
@@ -208,6 +211,12 @@ def robustness_client():
     )
     app = create_app(settings=settings, db_engine=engine)
     app.dependency_overrides[get_embedding_provider] = lambda: _StaticVecProvider()
+    app.dependency_overrides[require_clinical_access] = lambda: AuthContext(
+        authenticated=True,
+        role="doctor",
+        auth_mode="jwt",
+        user_id=1,
+    )
     with TestClient(app) as client:
         yield client, engine, settings
     engine.dispose()

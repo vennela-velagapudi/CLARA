@@ -70,13 +70,86 @@ class AppSettings(BaseSettings):
     hybrid_max_fused_items: int = Field(default=24, alias="HYBRID_MAX_FUSED_ITEMS")
     hybrid_max_context_chars: int = Field(default=10000, alias="HYBRID_MAX_CONTEXT_CHARS")
 
-    # Authentication foundation (disabled by default for local dev; enforces Bearer/X-API-Key when enabled)
+    # Authentication foundation (Phase 6A clinician JWT + refresh-session auth)
     api_auth_enabled: bool = Field(default=False, alias="API_AUTH_ENABLED")
     api_auth_token: str = Field(default="", alias="API_AUTH_TOKEN")
+    jwt_secret_key: str = Field(default="", alias="JWT_SECRET_KEY")
+    jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
+    jwt_issuer: str = Field(default="clara-local-api", alias="JWT_ISSUER")
+    jwt_audience: str = Field(default="clara-web-client", alias="JWT_AUDIENCE")
+    access_token_expire_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=60,
+        alias="ACCESS_TOKEN_EXPIRE_MINUTES",
+    )
+    refresh_token_expire_days: int = Field(
+        default=7,
+        ge=1,
+        le=30,
+        alias="REFRESH_TOKEN_EXPIRE_DAYS",
+    )
+    auth_max_failed_logins: int = Field(
+        default=5,
+        ge=3,
+        le=20,
+        alias="AUTH_MAX_FAILED_LOGINS",
+    )
+    auth_lockout_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=1440,
+        alias="AUTH_LOCKOUT_MINUTES",
+    )
 
     # Strict privacy guardrails
     allow_external_llm: bool = Field(default=False, alias="ALLOW_EXTERNAL_LLM")
     log_clinical_content: bool = Field(default=False, alias="LOG_CLINICAL_CONTENT")
+
+    _ALLOWED_DEV_ENVS: tuple[str, ...] = ("development", "dev", "local", "test")
+    _ALLOWED_JWT_ALGS: tuple[str, ...] = ("HS256", "HS384", "HS512")
+    _PLACEHOLDER_SECRET_MARKERS: tuple[str, ...] = (
+        "change_me",
+        "changeme",
+        "replace_me",
+        "your_secret",
+        "your-secret",
+        "example",
+        "placeholder",
+        "insecure",
+    )
+
+    @property
+    def is_local_dev_env(self) -> bool:
+        return self.app_env.strip().lower() in self._ALLOWED_DEV_ENVS
+
+    @property
+    def has_valid_jwt_secret(self) -> bool:
+        secret = self.jwt_secret_key.strip()
+        if len(secret) < 32:
+            return False
+        lowered = secret.lower()
+        return not any(marker in lowered for marker in self._PLACEHOLDER_SECRET_MARKERS)
+
+    def validate_security_posture(self) -> None:
+        """Fail closed at startup on insecure production or JWT algorithm configuration."""
+        if self.jwt_algorithm not in self._ALLOWED_JWT_ALGS:
+            raise RuntimeError(
+                f"Unsupported JWT_ALGORITHM '{self.jwt_algorithm}'. "
+                f"Allowed algorithms: {', '.join(self._ALLOWED_JWT_ALGS)}."
+            )
+
+        if not self.is_local_dev_env:
+            if not self.api_auth_enabled:
+                raise RuntimeError(
+                    "Refusing to start CLARA in a non-development environment with "
+                    "API_AUTH_ENABLED=false. Enable authentication before startup."
+                )
+            if not self.has_valid_jwt_secret:
+                raise RuntimeError(
+                    "Refusing to start CLARA in a non-development environment without a "
+                    "strong JWT_SECRET_KEY (at least 32 non-placeholder characters)."
+                )
 
     @property
     def cors_origins(self) -> list[str]:
@@ -92,6 +165,9 @@ class AppSettings(BaseSettings):
             "ollama_embedding_model": self.ollama_embedding_model,
             "enable_deterministic_fallback": self.enable_deterministic_fallback,
             "api_auth_enabled": self.api_auth_enabled,
+            "jwt_auth_configured": self.has_valid_jwt_secret,
+            "access_token_expire_minutes": self.access_token_expire_minutes,
+            "refresh_token_expire_days": self.refresh_token_expire_days,
             "allow_external_llm": self.allow_external_llm,
             "log_clinical_content": self.log_clinical_content,
         }

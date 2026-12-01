@@ -12,16 +12,39 @@ import re
 
 _CREDENTIAL_URL_RE = re.compile(r"(postgresql(?:\+\w+)?://[^:\s]+:)([^@\s]+)(@)")
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE)
+_API_KEY_RE = re.compile(r"(X-API-Key\s*[:=]\s*)[A-Za-z0-9._\-]+", re.IGNORECASE)
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")
+_SECRET_FIELD_RE = re.compile(
+    r"((?:password|refresh_token|access_token|jwt_secret_key)\s*[:=]\s*['\"]?)([^'\"\s,}]+)",
+    re.IGNORECASE,
+)
+
+
+def _redact_text(text: str) -> str:
+    sanitized = _CREDENTIAL_URL_RE.sub(r"\1***REDACTED***\3", text)
+    sanitized = _BEARER_RE.sub(r"\1***REDACTED***", sanitized)
+    sanitized = _API_KEY_RE.sub(r"\1***REDACTED***", sanitized)
+    sanitized = _JWT_RE.sub("***REDACTED_JWT***", sanitized)
+    sanitized = _SECRET_FIELD_RE.sub(r"\1***REDACTED***", sanitized)
+    return sanitized
 
 
 class SensitiveDataRedactingFilter(logging.Filter):
-    """Logging filter that strips credential substrings from log messages."""
+    """Logging filter that strips credential and token substrings from messages and args."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
-            sanitized = _CREDENTIAL_URL_RE.sub(r"\1***REDACTED***\3", record.msg)
-            sanitized = _BEARER_RE.sub(r"\1***REDACTED***", sanitized)
-            record.msg = sanitized
+            record.msg = _redact_text(record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    _redact_text(arg) if isinstance(arg, str) else arg for arg in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: _redact_text(v) if isinstance(v, str) else v
+                    for k, v in record.args.items()
+                }
         return True
 
 

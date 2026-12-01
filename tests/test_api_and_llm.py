@@ -465,9 +465,23 @@ def test_database_error_handler_exposes_safe_dev_diagnostics_only_in_dev() -> No
         assert "hint" in body and "pg_isready" in body["hint"]
         assert "password" not in body["dev_detail"].lower()
 
-    # Production mode omits dev_detail and hint
-    prod_app = create_app(settings=AppSettings(app_env="production"))
+    # Production mode omits dev_detail and hint (and requires auth enabled + strong JWT secret)
+    from backend.core.security import AuthContext, require_clinical_access
+
+    prod_app = create_app(
+        settings=AppSettings(
+            app_env="production",
+            api_auth_enabled=True,
+            jwt_secret_key="synthetic-prod-error-handler-test-secret-32chars!",
+        )
+    )
     prod_app.dependency_overrides[get_db_session_dep] = broken_session
+    prod_app.dependency_overrides[require_clinical_access] = lambda: AuthContext(
+        authenticated=True,
+        role="doctor",
+        auth_mode="jwt",
+        user_id=1,
+    )
     with TestClient(prod_app) as prod_client:
         resp = prod_client.get("/api/v1/patients")
         assert resp.status_code == 503

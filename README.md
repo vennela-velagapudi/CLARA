@@ -129,6 +129,7 @@ For full backend design, API endpoints, Phase 3B clinical intelligence report, P
 - [`docs/phase-4c-hybrid-retrieval-report.md`](docs/phase-4c-hybrid-retrieval-report.md)
 - [`docs/phase-5a-evaluation-report.md`](docs/phase-5a-evaluation-report.md)
 - [`docs/phase-5b-answer-quality-report.md`](docs/phase-5b-answer-quality-report.md)
+- [`docs/phase-6a-auth-report.md`](docs/phase-6a-auth-report.md)
 - [`docs/local-llm-setup.md`](docs/local-llm-setup.md)
 - [`docs/security-and-privacy.md`](docs/security-and-privacy.md)
 
@@ -176,6 +177,22 @@ npm --prefix frontend run build
 .venv\Scripts\python.exe scripts\evaluation\phase5b_benchmark.py --models llama3.2:latest
 ```
 
+#### 8. Phase 6A — Clinician Authentication & Local Account Seeding
+
+```powershell
+# Generate a local JWT_SECRET_KEY (add to local gitignored .env; never commit)
+.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
+
+# Create a local clinician account interactively (Argon2id hashed; never pass passwords via CLI args)
+.venv\Scripts\python.exe scripts\auth\seed_local_users.py `
+  --email dr.patel@clara-hospital.org `
+  --full-name "Dr. Maya Patel" `
+  --role doctor `
+  --department "Internal Medicine"
+```
+
+> Auth endpoints: `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/logout-all`, `GET /api/v1/auth/me`, and `POST /api/v1/auth/change-password`. Set `API_AUTH_ENABLED=true` and `JWT_SECRET_KEY` in `.env` to require Bearer JWT authentication on clinical routes. Non-development environments fail closed at startup if authentication is disabled or `JWT_SECRET_KEY` is missing/weak.
+
 > **Note:** CLARA is a research prototype for clinical informatics evaluation—it is **not** clinically validated or production-ready for live patient care.
 
 ---
@@ -194,6 +211,7 @@ npm --prefix frontend run build
 - **Phase 4C — Hybrid SQL + Vector Retrieval Fusion (Completed):** Patient-isolated hybrid retrieval architecture combining exact parameterized PostgreSQL SQL queries, local `pgvector` HNSW cosine search (`nomic-embed-text:latest`, 768 dims), deterministic 10-intent query routing (`backend/retrieval/query_router.py`), weighted rank fusion with canonical `(source_table, source_record_id)` deduplication (`backend/retrieval/hybrid_retrieval.py`), bounded single-patient context construction (`backend/retrieval/evidence_context.py`), `POST /api/v1/patients/{subject_id}/retrieve` endpoint, seamless integration into `/ask` and `/chat` with graceful SQL fallback and local Ollama `llama3.2:latest` grounding, verified with [`tests/test_phase4c_hybrid_retrieval.py`](tests/test_phase4c_hybrid_retrieval.py) (`62/62` Pytest + `23/23` Jest) and [`docs/phase-4c-hybrid-retrieval-report.md`](docs/phase-4c-hybrid-retrieval-report.md).
 - **Phase 5A — Retrieval Evaluation & Benchmarking (Completed):** Offline SQL-derived 33-case evaluation framework across 11 clinical categories (`scripts/evaluation/`), side-by-side IR & latency benchmarking (`sql_only`, `vector_only`, `hybrid`, `auto_routed` — `auto_routed` achieved `P@5=0.8533`, `MRR=0.9370`, `nDCG@5=0.8878`, `Coverage=0.9500`, `100%` unanswerable abstention, `0` isolation violations, `0` duplicates), deterministic 6-check answer-quality evaluation (`deterministic_fallback` vs local `llama3.2:latest`), 10-scenario security & robustness test suite (`tests/test_phase5a_evaluation.py`), privacy-safe CSV/JSON results (`docs/evaluation/`), and [`docs/phase-5a-evaluation-report.md`](docs/phase-5a-evaluation-report.md) (engineering evaluation only; not clinical validation).
 - **Phase 5B — LLM Answer Quality Improvement & Grounding (Completed):** Compact `[E#]`-indexed evidence formatting with explicit `EXACT_SQL` / `HYBRID_SQL_AND_VECTOR` / `SEMANTIC_VECTOR` origins, `NULL`/`MISSING` preservation, exact SQL domain counts, post-truncation fact filtering (`backend/retrieval/evidence_context.py`), configurable `OLLAMA_NUM_CTX=6144`, few-shot inline `[E#]` grounding prompt (`backend/llm/intelligence_prompts.py`), strict `E#` citation expansion & allowlist filtering (`backend/services/qa_service.py`), drug/medication allergy query-router fix (`backend/retrieval/query_router.py`), dual **Pure LLM vs. Fallback-Assisted** benchmarking across `llama3.2:latest` (default, 100% GPU) and `llama3:latest` (optional, >=8 GB VRAM) plus a fresh unseen 11-case 5-patient holdout (`scripts/evaluation/phase5b_benchmark.py`, `tests/test_phase5b_grounding.py`, [`docs/phase-5b-answer-quality-report.md`](docs/phase-5b-answer-quality-report.md)). Research prototype; not clinically validated.
+- **Phase 6A — Clinician Authentication, Accounts & Session Management (Completed):** Alembic migration `0004_auth_users_and_sessions` (`users` & `auth_sessions` tables), Argon2id password hashing and strength validation (`pwdlib[argon2]`), failed-login tracking & temporary account lockout (`423 Locked`), generic anti-enumeration login errors, short-lived signed JWT access tokens (`PyJWT` with pinned algorithm and strict claim/session verification), single-use SHA-256-hashed opaque refresh tokens with rotation and whole-token-family replay revocation, `/api/v1/auth/*` endpoints (`login`, `refresh`, `logout`, `logout-all`, `me`, `change-password`), upgraded `AuthContext` & `require_clinical_access`, production fail-closed startup guards, log redaction hardening, interactive local clinician seeding CLI (`scripts/auth/seed_local_users.py`), verified with `85/85` Pytest + `23/23` Jest + live PostgreSQL end-to-end smoke verification ([`docs/phase-6a-auth-report.md`](docs/phase-6a-auth-report.md)).
 
 ---
 

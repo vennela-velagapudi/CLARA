@@ -24,6 +24,7 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the CLARA FastAPI application."""
     cfg = settings or get_app_settings()
+    cfg.validate_security_posture()
     configure_logging(cfg.log_level)
     logger = get_logger("app")
 

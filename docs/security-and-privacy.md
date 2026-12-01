@@ -1,6 +1,6 @@
-# CLARA — Security, Privacy & Clinical Data Governance (Phase 3A)
+# CLARA — Security, Privacy & Clinical Data Governance (Phases 0–6A)
 
-This document summarizes the privacy, compliance, and security controls enforced across Phases 0–3A of CLARA.
+This document summarizes the privacy, compliance, authentication, and security controls enforced across Phases 0–6A of CLARA.
 
 ---
 
@@ -30,6 +30,23 @@ This document summarizes the privacy, compliance, and security controls enforced
 - **SQL Injection Prevention:** All retrieval queries in `backend/retrieval/clinical_repository.py` use parameterized SQLAlchemy 2.0 `select()` queries with FastAPI `Path(gt=0)` / `Query(...)` parameter validation.
 - **Patient-Level Data Isolation:** Every patient-scoped query filters strictly on `subject_id == requested_subject_id` at the SQL predicate level and is covered by automated cross-patient isolation tests (`tests/test_api_and_llm.py`).
 - **Safe Logging & Error Handling:**
-  - `backend/core/logging.py` installs `SensitiveDataRedactingFilter` to strip credential URLs and Bearer tokens from logs, and never logs patient records or LLM prompt payloads (`LOG_CLINICAL_CONTENT=false`).
-  - `backend/core/exceptions.py` returns sanitized JSON errors (`401`, `404`, `422`, `500`, `503`) without exposing database credentials, SQL statements, or Python stack traces.
-- **Authentication & Authorization Foundation:** `backend/core/security.py` attaches `require_clinical_access` to all `/api/v1/patients/*` endpoints. In local development (`API_AUTH_ENABLED=false`), requests execute under `local_clinician_dev`; setting `API_AUTH_ENABLED=true` and `API_AUTH_TOKEN` immediately enforces constant-time Bearer / `X-API-Key` validation, ready for full OIDC/JWT + RBAC integration in later phases.
+  - `backend/core/logging.py` installs `SensitiveDataRedactingFilter` to strip credential URLs, Bearer tokens, `X-API-Key` headers, JWTs (`eyJ...`), and sensitive key/value secrets from both `record.msg` and `record.args`, and never logs patient records or LLM prompt payloads (`LOG_CLINICAL_CONTENT=false`).
+  - `backend/core/exceptions.py` returns sanitized JSON errors (`401`, `404`, `422`, `423`, `500`, `503`) without exposing database credentials, SQL statements, or Python stack traces.
+- **Phase 6A Clinician Authentication & Session Management:**
+  - **Clinician Accounts & Sessions:** Alembic migration `0004_auth_users_and_sessions` adds `users` and `auth_sessions` without modifying any MIMIC-IV clinical tables, embeddings, or chat history.
+  - **Argon2id Password Security:** Passwords are validated for strength (>= 12 chars, upper/lower/digit/special, no leading/trailing spaces) and hashed exclusively with Argon2id (`pwdlib[argon2]`). Failed logins increment `failed_login_attempts` and trigger temporary lockout (`423 Locked`) after `AUTH_MAX_FAILED_LOGINS` (default `5`) for `AUTH_LOCKOUT_MINUTES` (default `15`). Unknown emails, wrong passwords, and inactive accounts return identical generic `401` errors (`"Invalid email or password."`) with constant-cost dummy Argon2 verification on unknown accounts.
+  - **Short-Lived JWT Access Tokens & Single-Use Refresh Rotation:** Access tokens (`15 min`, configurable) are signed with PyJWT using pinned HMAC algorithms (`HS256`/`HS384`/`HS512`; `none` rejected) and require `iss`, `aud`, `exp`, `iat`, `nbf`, `sub`, `sid`, `role`, `jti`, and `type="access"`. Every authenticated request verifies both the JWT signature/claims and active server-side `auth_sessions` + `users.is_active` state so logout, logout-all, rotation, and account deactivation take effect immediately.
+  - **Hashed Refresh Tokens & Replay Protection:** Opaque refresh tokens (`384`-bit cryptographic randomness) are stored exclusively as SHA-256 hex hashes (`auth_sessions.refresh_token_hash`). Rotating a refresh token revokes the predecessor and issues a replacement in the same `token_family_id`. Replaying any revoked/rotated refresh token immediately revokes the entire `token_family_id` (`revocation_reason="refresh_token_reuse_detected"`).
+  - **Production Fail-Closed Startup:** `create_app()` calls `AppSettings.validate_security_posture()`, refusing startup in any non-development environment (`APP_ENV` outside `development`/`dev`/`local`/`test`) if `API_AUTH_ENABLED=false` or `JWT_SECRET_KEY` is missing, shorter than 32 characters, or contains placeholder markers.
+  - **Local Clinician Seeding:** `scripts/auth/seed_local_users.py` prompts securely via `getpass.getpass()` (or `--password-env`) and never hardcodes credentials or accepts plaintext passwords as CLI arguments.
+
+---
+
+## 4. Phase 6D Frontend Authentication Contract (Planned)
+
+Phase 6A establishes the backend authentication contract that `frontend/lib/api/client.ts` will integrate in Phase 6D:
+
+- **Access Token Storage:** Store the short-lived Bearer JWT strictly in memory (React context/module state)—never in `localStorage` or `sessionStorage`.
+- **Refresh Lifecycle (Phase 6D):** Move refresh-token transport for browser sessions to `HttpOnly`, `SameSite=Lax` (and `Secure` under HTTPS) cookies with `allow_credentials=True` on explicit CORS origins and CSRF double-submit/Origin verification for state-changing requests.
+- **Unauthorized Handling:** On `401` from any `/api/v1/*` call, attempt a single coalesced `POST /api/v1/auth/refresh`; if refresh fails (expired or family revoked), clear in-memory auth state and redirect to `/login`.
+- **Cache Control:** All `/api/v1/auth/*` responses emit `Cache-Control: no-store` and `Pragma: no-cache`.

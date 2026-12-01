@@ -1,4 +1,4 @@
-# CLARA — API Documentation (Phases 3A–5B)
+# CLARA — API Documentation (Phases 3A–6A)
 
 Base URL (local development): `http://127.0.0.1:8000`
 
@@ -29,6 +29,28 @@ Queries local Ollama (`GET /api/tags`) and reports `status` (`healthy`, `degrade
 
 ### `GET /api/v1/health/embeddings`
 Reports aggregate Phase 4B clinical embedding coverage across all 10 supported structured source tables (`embedding_model`, `embedding_dimension=768`, `total_eligible`, `total_embedded`, `total_coverage_pct`, `distinct_patients_covered`, `notes_module_available=false`, and per-table counts). Outputs aggregate metadata only—zero clinical content.
+
+---
+
+## 2B. Clinician Authentication & Session Endpoints (`/api/v1/auth` — Phase 6A)
+
+All `/api/v1/auth/*` responses set `Cache-Control: no-store` and `Pragma: no-cache`. Endpoints marked **Bearer JWT Required** enforce `get_current_user` (valid signed access JWT + active non-revoked `auth_sessions` row + active `users.is_active=true`) regardless of `API_AUTH_ENABLED`.
+
+| Method & Path | Auth Required | Request / Purpose |
+| :--- | :--- | :--- |
+| `POST /api/v1/auth/login` | Public | Body: `{"email", "password"}`. Verifies Argon2id hash, tracks failed attempts/lockout (`423` on lockout, generic `401` on wrong password/unknown/inactive account), creates an `auth_sessions` family, and returns `access_token`, `refresh_token`, `session_id`, and non-sensitive `user` profile. |
+| `POST /api/v1/auth/refresh` | Refresh Token | Body: `{"refresh_token"}`. Rotates single-use refresh token (stores SHA-256 hash only) and revokes the predecessor. Presenting any previously rotated/revoked token immediately revokes the entire `token_family_id` (`401`). |
+| `POST /api/v1/auth/logout` | Bearer JWT | Revokes the caller's current `session_id`, immediately invalidating both the access JWT and refresh token. |
+| `POST /api/v1/auth/logout-all` | Bearer JWT | Revokes all active sessions belonging to the authenticated clinician. |
+| `GET /api/v1/auth/me` | Bearer JWT | Returns the authenticated clinician's non-sensitive account profile (`user_id`, `email`, `full_name`, `role`, `department`, `is_active`, timestamps). |
+| `POST /api/v1/auth/change-password` | Bearer JWT | Body: `{"current_password", "new_password"}`. Verifies current password, enforces strong password policy, re-hashes with Argon2id, and revokes all other active sessions for the account. |
+
+### Frontend Auth Integration Contract (Target for Phase 6D)
+
+- Send `Authorization: Bearer <access_token>` on all protected `/api/v1/*` requests when `API_AUTH_ENABLED=true`.
+- Keep short-lived access tokens strictly in memory (`frontend/lib/api/client.ts` will be upgraded in Phase 6D; never persist access tokens in `localStorage`).
+- On `401` responses, perform a single coalesced refresh attempt before clearing auth state and redirecting to `/login`.
+- Planned Phase 6D browser hardening: `HttpOnly`, `SameSite=Lax` refresh cookie transport with CORS `allow_credentials=True` for explicit frontend origins.
 
 ---
 
@@ -202,8 +224,9 @@ Internal stack traces, SQL queries, and credentials are never returned to client
 
 | HTTP Status | `error` Code | Trigger |
 | :--- | :--- | :--- |
-| `401` | `http_error` | Missing or invalid Bearer / `X-API-Key` token when `API_AUTH_ENABLED=true` |
+| `401` | `http_error` | Missing, expired, revoked, or invalid Bearer JWT / refresh token (or `X-API-Key` if legacy service token is configured) |
 | `404` | `patient_not_found` | Requested `subject_id` does not exist in `patients` |
-| `422` | `validation_error` | Invalid path/query parameter type or range (e.g., `subject_id <= 0`, `limit > 200`) |
+| `422` | `validation_error` | Invalid path/query/body parameter type, range, email format, or password-policy violation |
+| `423` | `http_error` | Clinician account temporarily locked after repeated failed login attempts |
 | `503` | `database_error` / `llm_*` | Local PostgreSQL or local Ollama unavailable (when fallback is disabled) |
 | `500` | `internal_server_error` | Generic safe fallback for unexpected server errors |
