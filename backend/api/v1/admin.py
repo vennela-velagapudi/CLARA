@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep
 from backend.core.config import AppSettings, get_app_settings
+from backend.core.rate_limit import rate_limit_admin_write
 from backend.core.rbac import require_admin, require_auditor_or_admin
 from backend.core.security import AuthContext
 from backend.schemas.admin import (
@@ -25,6 +26,7 @@ from backend.schemas.admin import (
 )
 from backend.schemas.common import PaginatedResponse
 from backend.services.admin_service import AdminAccountService
+from backend.services.audit_service import AuditService
 
 router = APIRouter(
     prefix="/admin",
@@ -53,6 +55,7 @@ def _apply_no_store_headers(response: Response) -> None:
     "/users",
     response_model=AdminUserResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit_admin_write)],
     summary="Create a new clinician account (Admin only)",
 )
 def create_clinician_account(
@@ -114,6 +117,7 @@ def get_clinician_account(
 @router.patch(
     "/users/{user_id}",
     response_model=AdminUserResponse,
+    dependencies=[Depends(rate_limit_admin_write)],
     summary="Update permitted profile fields or role for a clinician account (Admin only)",
 )
 def update_clinician_account(
@@ -135,6 +139,7 @@ def update_clinician_account(
 @router.post(
     "/users/{user_id}/activate",
     response_model=AdminUserActionResponse,
+    dependencies=[Depends(rate_limit_admin_write)],
     summary="Activate a clinician account and clear lockout state (Admin only)",
 )
 def activate_clinician_account(
@@ -154,6 +159,7 @@ def activate_clinician_account(
 @router.post(
     "/users/{user_id}/deactivate",
     response_model=AdminUserActionResponse,
+    dependencies=[Depends(rate_limit_admin_write)],
     summary="Deactivate a clinician account and revoke all active sessions immediately (Admin only)",
 )
 def deactivate_clinician_account(
@@ -173,6 +179,7 @@ def deactivate_clinician_account(
 @router.post(
     "/users/{user_id}/revoke-sessions",
     response_model=AdminRevokeSessionsResponse,
+    dependencies=[Depends(rate_limit_admin_write)],
     summary="Revoke all active sessions for a clinician account immediately (Admin only)",
 )
 def revoke_clinician_sessions(
@@ -207,6 +214,7 @@ def get_admin_overview(
     "/assignments",
     response_model=DoctorPatientAssignmentResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit_admin_write)],
     summary="Assign a patient to an active doctor or auditor account (Admin only)",
 )
 def create_patient_assignment(
@@ -274,6 +282,7 @@ def list_clinician_assignments(
 @router.delete(
     "/assignments/{assignment_id}",
     response_model=AdminAssignmentActionResponse,
+    dependencies=[Depends(rate_limit_admin_write)],
     summary="Revoke a clinician-to-patient assignment while preserving history (Admin only)",
 )
 def revoke_patient_assignment(
@@ -293,6 +302,7 @@ def revoke_patient_assignment(
 @router.post(
     "/assignments/{assignment_id}/restore",
     response_model=AdminAssignmentActionResponse,
+    dependencies=[Depends(rate_limit_admin_write)],
     summary="Restore a previously revoked patient assignment if valid and non-conflicting (Admin only)",
 )
 def restore_patient_assignment(
@@ -316,8 +326,19 @@ def restore_patient_assignment(
 )
 def get_security_overview(
     response: Response,
+    actor: AuthContext = Depends(require_auditor_or_admin),
     db: Session = Depends(get_db_session_dep),
     settings: AppSettings = Depends(get_app_settings),
 ) -> SecurityAccountOverviewResponse:
     _apply_no_store_headers(response)
-    return AdminAccountService(db=db, settings=settings).get_overview()
+    overview = AdminAccountService(db=db, settings=settings).get_overview()
+    AuditService(db=db, settings=settings).record_event(
+        action="security.overview.viewed",
+        resource_type="security_overview",
+        outcome="success",
+        actor_user_id=actor.user_id,
+        actor_role=actor.role,
+        http_status=status.HTTP_200_OK,
+        critical=False,
+    )
+    return overview

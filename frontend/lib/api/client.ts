@@ -20,6 +20,8 @@ import type {
   AdminUserResponse,
   AdmissionItem,
   AppHealthResponse,
+  AuditChainVerificationResponse,
+  AuditLogItemResponse,
   AuthSessionResponse,
   AuthenticatedUser,
   ClinicianAnswerResponse,
@@ -369,6 +371,37 @@ export function getAdminOverview(): Promise<SecurityAccountOverviewResponse> {
 
 export function getSecurityOverview(): Promise<SecurityAccountOverviewResponse> {
   return requestJson<SecurityAccountOverviewResponse>("/api/v1/security/overview");
+}
+
+export function listAuditLogs(params?: {
+  limit?: number;
+  offset?: number;
+  actor_user_id?: number | null;
+  action?: string | null;
+  outcome?: string | null;
+  resource_type?: string | null;
+  subject_id?: number | null;
+  request_id?: string | null;
+  start_time?: string | null;
+  end_time?: string | null;
+}): Promise<PaginatedResponse<AuditLogItemResponse>> {
+  const qs = buildQuery({
+    limit: params?.limit ?? 25,
+    offset: params?.offset ?? 0,
+    actor_user_id: params?.actor_user_id ?? undefined,
+    action: params?.action ?? undefined,
+    outcome: params?.outcome ?? undefined,
+    resource_type: params?.resource_type ?? undefined,
+    subject_id: params?.subject_id ?? undefined,
+    request_id: params?.request_id ?? undefined,
+    start_time: params?.start_time ?? undefined,
+    end_time: params?.end_time ?? undefined,
+  });
+  return requestJson<PaginatedResponse<AuditLogItemResponse>>(`/api/v1/security/audit-logs${qs}`);
+}
+
+export function verifyAuditLogChain(): Promise<AuditChainVerificationResponse> {
+  return requestJson<AuditChainVerificationResponse>("/api/v1/security/audit-logs/verify");
 }
 
 export function listAdminUsers(params?: {

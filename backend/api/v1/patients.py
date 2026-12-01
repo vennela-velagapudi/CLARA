@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep, get_ollama_client
 from backend.core.config import AppSettings, get_app_settings
+from backend.core.rate_limit import rate_limit_clinical_ai
 from backend.core.rbac import (
     Role,
     require_clinical_read,
@@ -18,6 +19,7 @@ from backend.core.rbac import (
 from backend.core.security import AuthContext
 from backend.llm.ollama_client import OllamaClient
 from backend.retrieval.clinical_repository import ClinicalRepository
+from backend.services.audit_service import AuditService
 from backend.schemas.clinical import (
     AdmissionItem,
     DiagnosisItem,
@@ -75,14 +77,27 @@ def list_patients(
 @router.get(
     "/{subject_id}",
     response_model=PatientDetailResponse,
-    dependencies=[Depends(require_patient_access)],
     summary="Retrieve patient demographics and structured domain counts",
 )
 def get_patient(
     subject_id: SubjectIdParam,
+    auth: AuthContext = Depends(require_patient_access),
     session: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
 ) -> PatientDetailResponse:
-    return ClinicalRepository(session).get_patient_detail(subject_id)
+    result = ClinicalRepository(session).get_patient_detail(subject_id)
+    AuditService(db=session, settings=settings).record_event(
+        action="clinical.patient.viewed",
+        resource_type="patient",
+        resource_id=str(subject_id),
+        subject_id=subject_id,
+        outcome="success",
+        actor_user_id=auth.user_id,
+        actor_role=auth.role,
+        http_status=200,
+        critical=False,
+    )
+    return result
 
 
 @router.get(
@@ -258,7 +273,7 @@ def get_patient_microbiology(
 @router.get(
     "/{subject_id}/summary-preview",
     response_model=LongitudinalSummaryResponse,
-    dependencies=[Depends(require_patient_generation_access)],
+    dependencies=[Depends(rate_limit_clinical_ai)],
     summary="Phase 3A longitudinal summary foundation (local Ollama with deterministic fallback)",
 )
 def get_patient_summary_preview(
@@ -267,9 +282,23 @@ def get_patient_summary_preview(
         default=True,
         description="Set false to force deterministic structured fallback without calling Ollama.",
     ),
+    auth: AuthContext = Depends(require_patient_generation_access),
     session: Session = Depends(get_db_session_dep),
     settings: AppSettings = Depends(get_app_settings),
     ollama: OllamaClient = Depends(get_ollama_client),
 ) -> LongitudinalSummaryResponse:
     service = LongitudinalSummaryService(session, settings=settings, ollama_client=ollama)
-    return service.generate_summary(subject_id, use_llm=use_llm)
+    result = service.generate_summary(subject_id, use_llm=use_llm)
+    AuditService(db=session, settings=settings).record_event(
+        action="clinical.summary.generated",
+        resource_type="patient",
+        resource_id=str(subject_id),
+        subject_id=subject_id,
+        outcome="success",
+        actor_user_id=auth.user_id,
+        actor_role=auth.role,
+        http_status=200,
+        details={"endpoint": "summary_preview", "generation_mode": result.generation_mode},
+        critical=False,
+    )
+    return result

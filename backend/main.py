@@ -13,6 +13,7 @@ from backend.api.v1.router import api_v1_router
 from backend.core.config import AppSettings, get_app_settings
 from backend.core.exceptions import register_exception_handlers
 from backend.core.logging import configure_logging, get_logger
+from backend.core.middleware import SecurityHeadersAndRequestIdMiddleware
 from backend.db.session import create_db_engine
 from backend.schemas.health import AppHealthResponse
 
@@ -56,8 +57,22 @@ def create_app(
         allow_origins=cfg.cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-CSRF-Token"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "X-API-Key",
+            "X-CSRF-Token",
+            "X-Request-ID",
+        ],
+        expose_headers=[
+            "X-Request-ID",
+            "Retry-After",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+            "X-RateLimit-Reset",
+        ],
     )
+    app.add_middleware(SecurityHeadersAndRequestIdMiddleware, settings=cfg)
 
     register_exception_handlers(app, settings=cfg)
 

@@ -1,6 +1,6 @@
-# CLARA — Security, Privacy & Clinical Data Governance (Phases 0–6D)
+# CLARA — Security, Privacy & Clinical Data Governance (Phases 0–6E)
 
-This document summarizes the privacy, compliance, authentication, role-based access control, patient-level authorization, chat ownership, and frontend session security controls enforced across Phases 0–6D of CLARA.
+This document summarizes the privacy, compliance, authentication, role-based access control, patient-level authorization, chat ownership, frontend session security, tamper-evident audit logging, shared rate limiting, and defensive HTTP header controls enforced across Phases 0–6E of CLARA.
 
 ---
 
@@ -59,4 +59,25 @@ This document summarizes the privacy, compliance, authentication, role-based acc
 - **HttpOnly Refresh Cookie (`clara_refresh_token`):** Issued exclusively via `Set-Cookie` (`HttpOnly`, `Path=/api/v1/auth`, `SameSite=Lax`, `Secure=true` in production / `false` in local HTTP development) and never returned in JSON response bodies. Production startup fails closed if `AUTH_COOKIE_SECURE=false` or wildcard `*` appears in `CORS_ORIGINS`.
 - **Double-Submit CSRF & Origin/Referer Enforcement:** `POST /api/v1/auth/refresh`, `/logout`, and `/logout-all` verify `Origin`/`Referer` against explicit `CORS_ORIGINS` and require a constant-time match between the `clara_csrf_token` cookie and `X-CSRF-Token` header (`403` on failure).
 - **Single-Flight Refresh & Protected Routes:** Concurrent `401` responses share one in-flight `POST /api/v1/auth/refresh` and retry eligible requests at most once (never retrying login, logout, or refresh). `ProtectedRoute` prevents open redirects via `sanitizeRedirectPath`, enforces role-aware views, and remounts the workspace by `user_id + sessionVersion` on logout or account switch so prior user clinical/chat state is never retained.
-- **Remaining Phase 6 Scope:** Persistent tamper-evident audit logging (`audit_logs`, Phase 6E) and rate limiting / security response headers (Phase 6F) are not yet implemented.
+
+---
+
+## 5. Phase 6E Tamper-Evident Audit Logging, Shared Rate Limiting & Hardening (Implemented)
+
+- **Append-Only, SHA-256 Hash-Chained Audit Trail (`0006_audit_and_rate_limits` -> `audit_logs`):**
+  - Every security-relevant event computes `event_hash = SHA-256(canonical_json(event_fields + previous_hash))` chained from `GENESIS_HASH` (`64` zeros) using `json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=True)`.
+  - Concurrency safety is enforced via PostgreSQL transaction advisory lock `pg_advisory_xact_lock(6142026)` (and an in-process lock in SQLite tests), guaranteeing a strictly linear valid hash chain under concurrent load.
+  - PostgreSQL trigger `trg_audit_logs_immutable` (`prevent_audit_logs_mutation()`) blocks ordinary `UPDATE` and `DELETE` statements on `audit_logs`, and `AuditRepository` / `/api/v1/security/audit-logs*` expose zero update or delete operations.
+  - `sanitize_audit_details()` strips forbidden secret and clinical keys (`password`, `token`, `jwt`, `cookie`, `authorization`, `prompt`, `question`, `answer`, `message`, `content`, `clinical`, `note`, `diagnosis`, `medication`, `lab_value`, `evidence`, `payload`, `body`, `raw`, `header`, `sql`) and redacts embedded Bearer/JWT tokens before persistence.
+  - **Fail-Closed Policy:** Critical security operations (`auth.*`, `authz.*`, `admin.*`) pass `critical=True`; when `AUDIT_FAIL_CLOSED_CRITICAL=true` (default), audit persistence failure raises `AuditWriteError` (HTTP `503 audit_unavailable`) rather than proceeding unaudited. Non-critical metadata/clinical reads log a structured error and degrade safely.
+  - **Hash-Chain Limitation Disclosure:** Database-local SHA-256 chaining and PostgreSQL triggers detect post-hoc row modification, reordering, or deletion inside PostgreSQL; defending against a privileged database superuser rewriting the entire table requires external WORM log shipping or off-host cryptographic hash anchoring in production deployments.
+- **Shared Multi-Worker Rate Limiting (`rate_limit_buckets`, `backend/core/rate_limit.py`):**
+  - Uses CLARA's shared PostgreSQL 16 database (`INSERT ... ON CONFLICT DO UPDATE ... RETURNING` atomic upsert) so limits stay consistent across multiple FastAPI/Uvicorn workers without requiring an external Redis daemon (Redis can replace the backing store later behind the same `SharedRateLimiter` interface).
+  - Applies identity-aware keys: login combines per-hashed-email (`10/min` default) + per-IP burst (`60/min` default) so one misbehaving client behind a shared hospital NAT IP does not trivially lock out unrelated doctors; authenticated routes (`change-password`, admin writes, clinical AI/chat, hybrid retrieval) key by `user:<user_id>`.
+  - Exceeded limits return HTTP `429 Too Many Requests` with `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `request_id`. Shared-store failures obey `RATE_LIMIT_FAIL_CLOSED=true` (HTTP `503 rate_limit_unavailable` by default).
+- **Defensive Security Headers & Request Correlation (`backend/core/middleware.py`, `frontend/next.config.ts`):**
+  - Every backend HTTP response carries `X-Request-ID` (propagated to `audit_logs.request_id` and error JSON responses), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, and strict `Content-Security-Policy` (with dev-only Swagger allowance on `/docs`).
+  - `Strict-Transport-Security` is emitted ONLY in non-development HTTPS deployments (never on local HTTP development).
+  - `Cache-Control: no-store` and `Pragma: no-cache` are enforced across `/api/v1/auth/*`, `/api/v1/patients/*`, `/api/v1/admin/*`, and `/api/v1/security/*`.
+  - `frontend/next.config.ts` disables `X-Powered-By` and sets defensive headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Content-Security-Policy` without `'unsafe-eval'` in production).
+- **Research Prototype Boundary:** CLARA remains an academic/research prototype using MIMIC-IV Demo 2.2. It has **not** undergone independent penetration testing, HIPAA/SOC 2 certification, or clinical validation and is not cleared for live patient care.

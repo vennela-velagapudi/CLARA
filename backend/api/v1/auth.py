@@ -11,6 +11,12 @@ from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep
 from backend.core.config import AppSettings, get_app_settings
+from backend.core.rate_limit import (
+    enforce_login_rate_limits,
+    rate_limit_password_change,
+    rate_limit_refresh,
+)
+from backend.core.request_context import get_request_id
 from backend.core.security import AuthContext, _authenticate_jwt_bearer, _extract_bearer_token, get_current_user
 from backend.schemas.auth import (
     AuthenticatedUserResponse,
@@ -20,6 +26,7 @@ from backend.schemas.auth import (
     PasswordChangeResponse,
     TokenPairResponse,
 )
+from backend.services.audit_service import AuditService
 from backend.services.auth_service import AuthService
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -137,6 +144,13 @@ def login(
 ) -> TokenPairResponse:
     _apply_no_store_headers(response)
     _verify_origin(request, settings)
+    enforce_login_rate_limits(
+        request=request,
+        response=response,
+        email=str(payload.email),
+        db=db,
+        settings=settings,
+    )
     ip_address, user_agent = _extract_client_metadata(request)
     service = AuthService(db=db, settings=settings)
     issued = service.login(
@@ -157,6 +171,7 @@ def login(
 @router.post(
     "/refresh",
     response_model=TokenPairResponse,
+    dependencies=[Depends(rate_limit_refresh)],
     summary="Rotate single-use HttpOnly refresh cookie (CSRF + Origin verified) and issue fresh access token",
 )
 def refresh_tokens(
@@ -170,9 +185,24 @@ def refresh_tokens(
 
     refresh_cookie = (request.cookies.get(settings.auth_refresh_cookie_name) or "").strip()
     if not refresh_cookie:
+        AuditService(db=db, settings=settings).record_event(
+            action="auth.refresh.failure",
+            resource_type="auth_session",
+            outcome="failure",
+            http_status=status.HTTP_401_UNAUTHORIZED,
+            details={"reason": "missing_cookie"},
+            critical=True,
+        )
+        content: dict[str, object] = {
+            "error": "http_error",
+            "detail": "Missing refresh session cookie.",
+        }
+        req_id = get_request_id()
+        if req_id:
+            content["request_id"] = req_id
         err_resp = JSONResponse(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            content={"error": "http_error", "detail": "Missing refresh session cookie."},
+            content=content,
             headers={
                 "Cache-Control": "no-store",
                 "Pragma": "no-cache",
@@ -192,9 +222,13 @@ def refresh_tokens(
         )
     except HTTPException as exc:
         if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            err_content: dict[str, object] = {"error": "http_error", "detail": exc.detail}
+            req_id = get_request_id()
+            if req_id:
+                err_content["request_id"] = req_id
             err_resp = JSONResponse(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                content={"error": "http_error", "detail": exc.detail},
+                content=err_content,
                 headers={
                     "Cache-Control": "no-store",
                     "Pragma": "no-cache",
@@ -301,6 +335,7 @@ def get_me(
 @router.post(
     "/change-password",
     response_model=PasswordChangeResponse,
+    dependencies=[Depends(rate_limit_password_change)],
     summary="Verify current password, rotate to a strong Argon2id password, and revoke other sessions",
 )
 def change_password(

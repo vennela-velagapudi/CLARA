@@ -989,3 +989,81 @@ class DoctorPatientAssignment(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+
+# ==============================================================================
+# Phase 6E — Tamper-Evident Security Audit Logs & Shared Rate-Limit Buckets
+# ==============================================================================
+
+
+class AuditLog(Base):
+    """Append-only, SHA-256 hash-chained security and clinical-access audit log.
+
+    Security guarantees:
+    - Never stores passwords, tokens, headers, clinical free-text, prompts, or LLM outputs.
+    - PostgreSQL trigger prevents ordinary UPDATE/DELETE mutations on existing rows.
+    - `previous_hash` + `event_hash` form a deterministic SHA-256 hash chain for tamper detection.
+    """
+
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        UniqueConstraint("event_id", name="uq_audit_logs_event_id"),
+        UniqueConstraint("event_hash", name="uq_audit_logs_event_hash"),
+        Index("ix_audit_logs_occurred_at", "occurred_at"),
+        Index("ix_audit_logs_actor_occurred", "actor_user_id", "occurred_at"),
+        Index("ix_audit_logs_action_outcome", "action", "outcome"),
+        Index("ix_audit_logs_subject_occurred", "subject_id", "occurred_at"),
+        Index("ix_audit_logs_request_id", "request_id"),
+        Index("ix_audit_logs_resource", "resource_type", "resource_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    event_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    actor_user_id: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    actor_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    action: Mapped[str] = mapped_column(String(80), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    subject_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    outcome: Mapped[str] = mapped_column(String(24), nullable=False)
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+        server_default="{}",
+    )
+    previous_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    event_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class RateLimitBucket(Base):
+    """Shared PostgreSQL-backed fixed-window rate-limit counter for multi-worker deployments."""
+
+    __tablename__ = "rate_limit_buckets"
+    __table_args__ = (Index("ix_rate_limit_buckets_updated_at", "updated_at"),)
+
+    bucket_key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    window_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )

@@ -39,6 +39,7 @@ from backend.schemas.auth import (
     PasswordChangeResponse,
     TokenPairResponse,
 )
+from backend.services.audit_service import AuditService
 
 logger = get_logger("auth")
 
@@ -101,6 +102,7 @@ class AuthService:
     def __init__(self, db: Session, settings: AppSettings) -> None:
         self.db = db
         self.settings = settings
+        self.audit = AuditService(db=db, settings=settings)
 
     def _require_jwt_configured(self) -> None:
         if not self.settings.has_valid_jwt_secret:
@@ -180,6 +182,16 @@ class AuthService:
         if user is None:
             verify_dummy_password(password)
             logger.info("Auth login rejected (reason=unknown_account).")
+            self.audit.record_event(
+                action="auth.login.failure",
+                resource_type="auth_session",
+                outcome="failure",
+                http_status=status.HTTP_401_UNAUTHORIZED,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={"reason": "unknown_account"},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=GENERIC_LOGIN_ERROR,
@@ -189,6 +201,18 @@ class AuthService:
         if not user.is_active:
             verify_dummy_password(password)
             logger.info("Auth login rejected (user_id=%s, reason=inactive_account).", user.user_id)
+            self.audit.record_event(
+                action="auth.login.failure",
+                resource_type="auth_session",
+                outcome="failure",
+                actor_user_id=user.user_id,
+                actor_role=user.role,
+                http_status=status.HTTP_401_UNAUTHORIZED,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={"reason": "inactive_account"},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=GENERIC_LOGIN_ERROR,
@@ -198,6 +222,18 @@ class AuthService:
         locked_until = _as_utc(user.locked_until)
         if locked_until is not None and locked_until > now:
             logger.warning("Auth login blocked (user_id=%s, reason=account_locked).", user.user_id)
+            self.audit.record_event(
+                action="auth.login.locked",
+                resource_type="auth_session",
+                outcome="denied",
+                actor_user_id=user.user_id,
+                actor_role=user.role,
+                http_status=status.HTTP_423_LOCKED,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={"reason": "account_locked"},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_423_LOCKED,
                 detail=LOCKED_ACCOUNT_ERROR,
@@ -219,6 +255,21 @@ class AuthService:
                     user.failed_login_attempts,
                     user.user_id,
                 )
+                self.audit.record_event(
+                    action="auth.login.locked",
+                    resource_type="auth_session",
+                    outcome="denied",
+                    actor_user_id=user.user_id,
+                    actor_role=user.role,
+                    http_status=status.HTTP_423_LOCKED,
+                    ip_address=ip_address,
+                    user_agent=user_agent,
+                    details={
+                        "reason": "threshold_exceeded",
+                        "failed_attempts": user.failed_login_attempts,
+                    },
+                    critical=True,
+                )
                 raise HTTPException(
                     status_code=status.HTTP_423_LOCKED,
                     detail=LOCKED_ACCOUNT_ERROR,
@@ -229,6 +280,21 @@ class AuthService:
                 "Auth login rejected (user_id=%s, reason=invalid_credentials, attempts=%s).",
                 user.user_id,
                 user.failed_login_attempts,
+            )
+            self.audit.record_event(
+                action="auth.login.failure",
+                resource_type="auth_session",
+                outcome="failure",
+                actor_user_id=user.user_id,
+                actor_role=user.role,
+                http_status=status.HTTP_401_UNAUTHORIZED,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={
+                    "reason": "invalid_credentials",
+                    "failed_attempts": user.failed_login_attempts,
+                },
+                critical=True,
             )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -242,7 +308,7 @@ class AuthService:
         user.last_login_at = now
 
         token_family_id = str(uuid.uuid4())
-        _session, response = self._issue_session_tokens(
+        created_session, response = self._issue_session_tokens(
             user=user,
             token_family_id=token_family_id,
             ip_address=ip_address,
@@ -251,6 +317,18 @@ class AuthService:
         )
         self.db.commit()
         logger.info("Auth login succeeded (user_id=%s, role=%s).", user.user_id, user.role)
+        self.audit.record_event(
+            action="auth.login.success",
+            resource_type="auth_session",
+            resource_id=created_session.session_id,
+            outcome="success",
+            actor_user_id=user.user_id,
+            actor_role=user.role,
+            http_status=status.HTTP_200_OK,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            critical=True,
+        )
         return response
 
     def refresh(
@@ -271,6 +349,16 @@ class AuthService:
 
         if existing is None:
             logger.info("Auth refresh rejected (reason=unknown_token).")
+            self.audit.record_event(
+                action="auth.refresh.failure",
+                resource_type="auth_session",
+                outcome="failure",
+                http_status=status.HTTP_401_UNAUTHORIZED,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={"reason": "unknown_token"},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired refresh token.",
@@ -295,6 +383,18 @@ class AuthService:
                 existing.token_family_id,
                 len(family_sessions),
             )
+            self.audit.record_event(
+                action="auth.refresh.replay_detected",
+                resource_type="auth_session",
+                resource_id=existing.session_id,
+                outcome="denied",
+                actor_user_id=existing.user_id,
+                http_status=status.HTTP_401_UNAUTHORIZED,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={"revoked_family_sessions": len(family_sessions)},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Refresh token reuse detected. Session family revoked; please sign in again.",
@@ -306,6 +406,18 @@ class AuthService:
             existing.revoked_at = now
             existing.revocation_reason = "expired"
             self.db.commit()
+            self.audit.record_event(
+                action="auth.refresh.failure",
+                resource_type="auth_session",
+                resource_id=existing.session_id,
+                outcome="failure",
+                actor_user_id=existing.user_id,
+                http_status=status.HTTP_401_UNAUTHORIZED,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={"reason": "expired"},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired refresh token.",
@@ -324,6 +436,19 @@ class AuthService:
                 sess.revoked_at = now
                 sess.revocation_reason = "account_inactive"
             self.db.commit()
+            self.audit.record_event(
+                action="auth.refresh.failure",
+                resource_type="auth_session",
+                resource_id=existing.session_id,
+                outcome="failure",
+                actor_user_id=existing.user_id,
+                actor_role=user.role if user is not None else None,
+                http_status=status.HTTP_401_UNAUTHORIZED,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={"reason": "account_inactive"},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="User account is inactive or unavailable.",
@@ -344,6 +469,18 @@ class AuthService:
         self.db.commit()
 
         logger.info("Auth refresh rotated session (user_id=%s).", user.user_id)
+        self.audit.record_event(
+            action="auth.refresh.success",
+            resource_type="auth_session",
+            resource_id=new_session.session_id,
+            outcome="success",
+            actor_user_id=user.user_id,
+            actor_role=user.role,
+            http_status=status.HTTP_200_OK,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            critical=True,
+        )
         return response
 
     def logout(
@@ -377,6 +514,17 @@ class AuthService:
                 self.db.commit()
 
         logger.info("Auth logout completed (user_id=%s, revoked=%s).", actor_user_id, revoked)
+        self.audit.record_event(
+            action="auth.logout.success",
+            resource_type="auth_session",
+            resource_id=auth_ctx.session_id if auth_ctx else None,
+            outcome="success",
+            actor_user_id=actor_user_id,
+            actor_role=auth_ctx.role if auth_ctx else None,
+            http_status=status.HTTP_200_OK,
+            details={"revoked_sessions": revoked},
+            critical=True,
+        )
         return LogoutResponse(
             revoked_sessions=revoked,
             detail="Current session has been revoked.",
@@ -401,6 +549,16 @@ class AuthService:
             "Auth logout-all completed (user_id=%s, revoked=%s).",
             auth_ctx.user_id,
             len(active_sessions),
+        )
+        self.audit.record_event(
+            action="auth.logout_all.success",
+            resource_type="auth_session",
+            outcome="success",
+            actor_user_id=auth_ctx.user_id,
+            actor_role=auth_ctx.role,
+            http_status=status.HTTP_200_OK,
+            details={"revoked_sessions": len(active_sessions)},
+            critical=True,
         )
         return LogoutResponse(
             revoked_sessions=len(active_sessions),
@@ -443,12 +601,34 @@ class AuthService:
             )
 
         if not verify_password(current_password, user.password_hash):
+            self.audit.record_event(
+                action="auth.password.change.failure",
+                resource_type="user",
+                resource_id=user.user_id,
+                outcome="failure",
+                actor_user_id=user.user_id,
+                actor_role=user.role,
+                http_status=status.HTTP_401_UNAUTHORIZED,
+                details={"reason": "incorrect_current_password"},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Current password is incorrect.",
             )
 
         if current_password == new_password:
+            self.audit.record_event(
+                action="auth.password.change.failure",
+                resource_type="user",
+                resource_id=user.user_id,
+                outcome="failure",
+                actor_user_id=user.user_id,
+                actor_role=user.role,
+                http_status=status.HTTP_400_BAD_REQUEST,
+                details={"reason": "same_as_current"},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="New password must be different from the current password.",
@@ -457,6 +637,17 @@ class AuthService:
         try:
             new_hash = hash_password(new_password)
         except PasswordPolicyError as exc:
+            self.audit.record_event(
+                action="auth.password.change.failure",
+                resource_type="user",
+                resource_id=user.user_id,
+                outcome="failure",
+                actor_user_id=user.user_id,
+                actor_role=user.role,
+                http_status=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                details={"reason": "policy_violation"},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
@@ -484,6 +675,17 @@ class AuthService:
             "Password changed (user_id=%s, revoked_other_sessions=%s).",
             user.user_id,
             len(other_sessions),
+        )
+        self.audit.record_event(
+            action="auth.password.change.success",
+            resource_type="user",
+            resource_id=user.user_id,
+            outcome="success",
+            actor_user_id=user.user_id,
+            actor_role=user.role,
+            http_status=status.HTTP_200_OK,
+            details={"revoked_other_sessions": len(other_sessions)},
+            critical=True,
         )
         return PasswordChangeResponse(
             revoked_other_sessions=len(other_sessions),

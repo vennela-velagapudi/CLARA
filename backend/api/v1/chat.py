@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep, get_embedding_provider, get_ollama_client
 from backend.core.config import AppSettings, get_app_settings
+from backend.core.rate_limit import rate_limit_clinical_chat
 from backend.core.rbac import require_patient_chat_access
 from backend.core.security import AuthContext
 from backend.llm.ollama_client import OllamaClient
@@ -19,6 +20,7 @@ from backend.schemas.chat import (
     PatientChatMessageRequest,
     PatientChatTurnResponse,
 )
+from backend.services.audit_service import AuditService
 from backend.services.chat_service import PatientChatService
 
 router = APIRouter(
@@ -55,7 +57,20 @@ def get_patient_chat_history(
     ollama: OllamaClient = Depends(get_ollama_client),
 ) -> PatientChatHistoryResponse:
     service = PatientChatService(session, settings=settings, ollama_client=ollama)
-    return service.get_history(subject_id, owner_user_id=_resolve_owner_user_id(auth_ctx))
+    result = service.get_history(subject_id, owner_user_id=_resolve_owner_user_id(auth_ctx))
+    AuditService(db=session, settings=settings).record_event(
+        action="clinical.chat.accessed",
+        resource_type="chat_session",
+        resource_id=result.session_id,
+        subject_id=subject_id,
+        outcome="success",
+        actor_user_id=auth_ctx.user_id,
+        actor_role=auth_ctx.role,
+        http_status=200,
+        details={"message_count": len(result.messages)},
+        critical=False,
+    )
+    return result
 
 
 @router.get(
@@ -72,16 +87,30 @@ def get_owned_patient_chat_session(
     ollama: OllamaClient = Depends(get_ollama_client),
 ) -> PatientChatHistoryResponse:
     service = PatientChatService(session, settings=settings, ollama_client=ollama)
-    return service.get_session_history_by_id(
+    result = service.get_session_history_by_id(
         subject_id,
         session_id,
         owner_user_id=_resolve_owner_user_id(auth_ctx),
     )
+    AuditService(db=session, settings=settings).record_event(
+        action="clinical.chat.accessed",
+        resource_type="chat_session",
+        resource_id=result.session_id,
+        subject_id=subject_id,
+        outcome="success",
+        actor_user_id=auth_ctx.user_id,
+        actor_role=auth_ctx.role,
+        http_status=200,
+        details={"message_count": len(result.messages)},
+        critical=False,
+    )
+    return result
 
 
 @router.post(
     "/{subject_id}/chat",
     response_model=PatientChatTurnResponse,
+    dependencies=[Depends(rate_limit_clinical_chat)],
     summary="Send a patient-scoped chat message and persist the grounded CLARA response under the caller's session",
 )
 def post_patient_chat_message(
@@ -99,11 +128,27 @@ def post_patient_chat_message(
         ollama_client=ollama,
         embedding_provider=embedding_provider,
     )
-    return service.send_message(
+    result = service.send_message(
         subject_id,
         payload,
         owner_user_id=_resolve_owner_user_id(auth_ctx),
     )
+    AuditService(db=session, settings=settings).record_event(
+        action="clinical.chat.message_sent",
+        resource_type="chat_session",
+        resource_id=result.session_id,
+        subject_id=subject_id,
+        outcome="success",
+        actor_user_id=auth_ctx.user_id,
+        actor_role=auth_ctx.role,
+        http_status=200,
+        details={
+            "answer_status": result.assistant_message.answer_status,
+            "generation_mode": result.assistant_message.generation_mode,
+        },
+        critical=False,
+    )
+    return result
 
 
 @router.delete(
@@ -119,4 +164,17 @@ def delete_patient_chat_history(
     ollama: OllamaClient = Depends(get_ollama_client),
 ) -> PatientChatClearResponse:
     service = PatientChatService(session, settings=settings, ollama_client=ollama)
-    return service.clear_history(subject_id, owner_user_id=_resolve_owner_user_id(auth_ctx))
+    result = service.clear_history(subject_id, owner_user_id=_resolve_owner_user_id(auth_ctx))
+    AuditService(db=session, settings=settings).record_event(
+        action="clinical.chat.cleared",
+        resource_type="chat_session",
+        resource_id=result.session_id,
+        subject_id=subject_id,
+        outcome="success",
+        actor_user_id=auth_ctx.user_id,
+        actor_role=auth_ctx.role,
+        http_status=200,
+        details={"cleared_messages_count": result.cleared_messages_count},
+        critical=False,
+    )
+    return result

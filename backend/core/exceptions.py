@@ -9,9 +9,18 @@ from sqlalchemy.exc import InterfaceError, OperationalError, ProgrammingError, S
 
 from backend.core.config import AppSettings, get_app_settings
 from backend.core.logging import get_logger
+from backend.core.request_context import get_request_id
 from backend.db.config import get_db_settings
 
 logger = get_logger("exceptions")
+
+
+def _with_request_id(payload: dict[str, object]) -> dict[str, object]:
+    """Attach the active X-Request-ID correlation identifier when available."""
+    request_id = get_request_id()
+    if request_id:
+        payload["request_id"] = request_id
+    return payload
 
 
 def _build_safe_db_dev_diagnostics(exc: SQLAlchemyError) -> tuple[str, str]:
@@ -60,6 +69,46 @@ class LLMServiceError(Exception):
         super().__init__(message)
 
 
+class AuditWriteError(Exception):
+    """Raised when a critical security operation cannot durably persist its audit record."""
+
+    def __init__(
+        self,
+        message: str = "Critical security audit logging is currently unavailable.",
+    ) -> None:
+        super().__init__(message)
+
+
+class RateLimitExceededError(Exception):
+    """Raised when a caller exceeds the configured shared rate-limit threshold."""
+
+    def __init__(
+        self,
+        *,
+        detail: str = "Too many requests. Please wait before trying again.",
+        retry_after_seconds: int,
+        limit: int,
+        remaining: int = 0,
+        reset_epoch: int,
+    ) -> None:
+        self.detail = detail
+        self.retry_after_seconds = max(1, int(retry_after_seconds))
+        self.limit = int(limit)
+        self.remaining = max(0, int(remaining))
+        self.reset_epoch = int(reset_epoch)
+        super().__init__(detail)
+
+
+class RateLimitStoreError(Exception):
+    """Raised when the shared rate-limit store fails under a fail-closed policy."""
+
+    def __init__(
+        self,
+        message: str = "Rate-limiting protection is temporarily unavailable.",
+    ) -> None:
+        super().__init__(message)
+
+
 def register_exception_handlers(
     app: FastAPI,
     *,
@@ -76,10 +125,12 @@ def register_exception_handlers(
     ) -> JSONResponse:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
-            content={
-                "error": "patient_not_found",
-                "detail": "No patient record matches the requested subject_id.",
-            },
+            content=_with_request_id(
+                {
+                    "error": "patient_not_found",
+                    "detail": "No patient record matches the requested subject_id.",
+                }
+            ),
         )
 
     @app.exception_handler(LLMServiceError)
@@ -90,10 +141,66 @@ def register_exception_handlers(
         logger.warning("Local LLM service error (%s).", exc.code)
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content={
-                "error": exc.code,
-                "detail": str(exc),
+            content=_with_request_id(
+                {
+                    "error": exc.code,
+                    "detail": str(exc),
+                }
+            ),
+        )
+
+    @app.exception_handler(AuditWriteError)
+    async def handle_audit_write_error(
+        _request: Request,
+        exc: AuditWriteError,
+    ) -> JSONResponse:
+        logger.error("Critical audit persistence failure; failing closed.")
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=_with_request_id(
+                {
+                    "error": "audit_unavailable",
+                    "detail": str(exc),
+                }
+            ),
+        )
+
+    @app.exception_handler(RateLimitExceededError)
+    async def handle_rate_limit_exceeded(
+        _request: Request,
+        exc: RateLimitExceededError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content=_with_request_id(
+                {
+                    "error": "rate_limit_exceeded",
+                    "detail": exc.detail,
+                    "retry_after_seconds": exc.retry_after_seconds,
+                }
+            ),
+            headers={
+                "Retry-After": str(exc.retry_after_seconds),
+                "X-RateLimit-Limit": str(exc.limit),
+                "X-RateLimit-Remaining": str(exc.remaining),
+                "X-RateLimit-Reset": str(exc.reset_epoch),
             },
+        )
+
+    @app.exception_handler(RateLimitStoreError)
+    async def handle_rate_limit_store_error(
+        _request: Request,
+        exc: RateLimitStoreError,
+    ) -> JSONResponse:
+        logger.error("Shared rate-limit store error under fail-closed policy.")
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=_with_request_id(
+                {
+                    "error": "rate_limit_unavailable",
+                    "detail": str(exc),
+                }
+            ),
         )
 
     @app.exception_handler(RequestValidationError)
@@ -111,11 +218,13 @@ def register_exception_handlers(
         ]
         return JSONResponse(
             status_code=422,
-            content={
-                "error": "validation_error",
-                "detail": "One or more request parameters failed validation.",
-                "fields": safe_errors,
-            },
+            content=_with_request_id(
+                {
+                    "error": "validation_error",
+                    "detail": "One or more request parameters failed validation.",
+                    "fields": safe_errors,
+                }
+            ),
         )
 
     @app.exception_handler(SQLAlchemyError)
@@ -125,7 +234,7 @@ def register_exception_handlers(
     ) -> JSONResponse:
         dev_detail, hint = _build_safe_db_dev_diagnostics(exc)
         logger.error("Database operation failed: %s", dev_detail)
-        payload: dict[str, str] = {
+        payload: dict[str, object] = {
             "error": "database_error",
             "detail": "A local database error occurred while serving this request.",
         }
@@ -134,7 +243,7 @@ def register_exception_handlers(
             payload["hint"] = hint
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content=payload,
+            content=_with_request_id(payload),
         )
 
     @app.exception_handler(HTTPException)
@@ -144,10 +253,13 @@ def register_exception_handlers(
     ) -> JSONResponse:
         return JSONResponse(
             status_code=exc.status_code,
-            content={
-                "error": "http_error",
-                "detail": str(exc.detail),
-            },
+            content=_with_request_id(
+                {
+                    "error": "http_error",
+                    "detail": str(exc.detail),
+                }
+            ),
+            headers=exc.headers,
         )
 
     @app.exception_handler(Exception)
@@ -158,8 +270,10 @@ def register_exception_handlers(
         logger.error("Unhandled internal error (%s).", type(exc).__name__)
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content={
-                "error": "internal_server_error",
-                "detail": "An unexpected internal error occurred.",
-            },
+            content=_with_request_id(
+                {
+                    "error": "internal_server_error",
+                    "detail": "An unexpected internal error occurred.",
+                }
+            ),
         )

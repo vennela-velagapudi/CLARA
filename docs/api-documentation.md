@@ -267,18 +267,30 @@ All patient endpoints validate `subject_id > 0` (`422` on non-integer or `<= 0`;
 
 ---
 
-## 4. Standard Error Responses
+## 4. Phase 6E — Tamper-Evident Security Audit Endpoints (Admin & Auditor Only)
 
-Internal stack traces, SQL queries, and credentials are never returned to clients.
+All `/api/v1/security/audit-logs*` endpoints require an authenticated `admin` or `auditor` JWT (`require_auditor_or_admin`), set `Cache-Control: no-store`, and are strictly **read-only** (zero update or delete endpoints exist).
+
+| Method | Path | Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/security/audit-logs` | `admin`, `auditor` | Paginated (`limit` 1–100, `offset >= 0`) security audit log viewer with filters: `actor_user_id`, `action`, `outcome`, `resource_type`, `subject_id`, `request_id`, `start_time`, `end_time`. |
+| `GET` | `/api/v1/security/audit-logs/verify` | `admin`, `auditor` | Runs full SHA-256 hash-chain verification across all `audit_logs` rows ordered by `id ASC`, reporting `valid`, `checked_count`, `latest_event_id`, `latest_event_hash`, `first_invalid_id`, `first_invalid_event_id`, `failure_reason`, `verified_at`, and `chain_limitation_note`. |
+
+---
+
+## 5. Standard Error Responses
+
+Internal stack traces, SQL queries, and credentials are never returned to clients. Every JSON error payload includes `request_id` matching the `X-Request-ID` response header.
 
 | HTTP Status | `error` Code | Trigger |
 | :--- | :--- | :--- |
 | `400` | `http_error` | Disallowed self-targeted administrative operation (e.g., admin attempting to deactivate or demote their own account, or reusing current password) |
 | `401` | `http_error` | Missing, expired, revoked, or invalid Bearer JWT / refresh token (or `X-API-Key` if legacy service token is configured) |
-| `403` | `http_error` | Authenticated caller lacks required RBAC role permission for the requested endpoint |
+| `403` | `http_error` | Authenticated caller lacks required RBAC role permission, lacks active patient assignment, or failed Origin/CSRF validation |
 | `404` | `patient_not_found` / `http_error` | Requested `subject_id` (clinical routes) or `user_id` (admin routes) does not exist |
-| `409` | `http_error` | Conflict such as duplicate account email or attempting to deactivate/demote the last active administrator |
+| `409` | `http_error` | Conflict such as duplicate account email, duplicate active assignment, or attempting to deactivate/demote the last active administrator |
 | `422` | `validation_error` | Invalid path/query/body parameter type, range, email format, role value, extra mass-assignment field, or password-policy violation |
 | `423` | `http_error` | Clinician account temporarily locked after repeated failed login attempts |
-| `503` | `database_error` / `llm_*` | Local PostgreSQL or local Ollama unavailable (when fallback is disabled) |
+| `429` | `rate_limit_exceeded` | Caller exceeded configured shared fixed-window rate limit (includes `Retry-After` and `X-RateLimit-*` headers) |
+| `503` | `database_error` / `llm_*` / `audit_unavailable` / `rate_limit_unavailable` | Local PostgreSQL or local Ollama unavailable, or fail-closed critical audit/rate-limit storage error |
 | `500` | `internal_server_error` | Generic safe fallback for unexpected server errors |

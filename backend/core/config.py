@@ -124,6 +124,67 @@ class AppSettings(BaseSettings):
         alias="AUTH_COOKIE_SECURE",
     )
 
+    # Phase 6E Audit Logging, Shared Rate Limiting & Security Headers
+    audit_fail_closed_critical: bool = Field(
+        default=True,
+        alias="AUDIT_FAIL_CLOSED_CRITICAL",
+    )
+    rate_limit_enabled: bool = Field(
+        default=True,
+        alias="RATE_LIMIT_ENABLED",
+    )
+    rate_limit_fail_closed: bool = Field(
+        default=True,
+        alias="RATE_LIMIT_FAIL_CLOSED",
+    )
+    rate_limit_login_per_minute: int = Field(
+        default=10,
+        ge=1,
+        le=1000,
+        alias="RATE_LIMIT_LOGIN_PER_MINUTE",
+    )
+    rate_limit_login_ip_per_minute: int = Field(
+        default=60,
+        ge=1,
+        le=5000,
+        alias="RATE_LIMIT_LOGIN_IP_PER_MINUTE",
+    )
+    rate_limit_refresh_per_minute: int = Field(
+        default=30,
+        ge=1,
+        le=1000,
+        alias="RATE_LIMIT_REFRESH_PER_MINUTE",
+    )
+    rate_limit_password_change_per_hour: int = Field(
+        default=10,
+        ge=1,
+        le=500,
+        alias="RATE_LIMIT_PASSWORD_CHANGE_PER_HOUR",
+    )
+    rate_limit_admin_write_per_minute: int = Field(
+        default=60,
+        ge=1,
+        le=1000,
+        alias="RATE_LIMIT_ADMIN_WRITE_PER_MINUTE",
+    )
+    rate_limit_clinical_ai_per_minute: int = Field(
+        default=30,
+        ge=1,
+        le=1000,
+        alias="RATE_LIMIT_CLINICAL_AI_PER_MINUTE",
+    )
+    rate_limit_retrieval_per_minute: int = Field(
+        default=60,
+        ge=1,
+        le=1000,
+        alias="RATE_LIMIT_RETRIEVAL_PER_MINUTE",
+    )
+    security_hsts_max_age: int = Field(
+        default=31536000,
+        ge=0,
+        alias="SECURITY_HSTS_MAX_AGE",
+    )
+
     # Strict privacy guardrails
     allow_external_llm: bool = Field(default=False, alias="ALLOW_EXTERNAL_LLM")
     log_clinical_content: bool = Field(default=False, alias="LOG_CLINICAL_CONTENT")
@@ -219,6 +280,8 @@ class AppSettings(BaseSettings):
             "refresh_token_expire_days": self.refresh_token_expire_days,
             "allow_external_llm": self.allow_external_llm,
             "log_clinical_content": self.log_clinical_content,
+            "audit_logging_enabled": True,
+            "rate_limit_enabled": self.rate_limit_enabled,
         }
 
 

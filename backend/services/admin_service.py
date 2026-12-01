@@ -37,6 +37,7 @@ from backend.schemas.admin import (
     SecurityAccountOverviewResponse,
 )
 from backend.schemas.common import PaginatedResponse, PaginationMeta
+from backend.services.audit_service import AuditService
 
 logger = get_logger("admin")
 
@@ -63,6 +64,7 @@ class AdminAccountService:
     def __init__(self, db: Session, settings: AppSettings) -> None:
         self.db = db
         self.settings = settings
+        self.audit = AuditService(db=db, settings=settings)
 
     def _active_session_counts(self, user_ids: list[int], now: datetime) -> dict[int, int]:
         if not user_ids:
@@ -201,6 +203,17 @@ class AdminAccountService:
             user.role,
             user.is_active,
         )
+        self.audit.record_event(
+            action="admin.user.created",
+            resource_type="user",
+            resource_id=user.user_id,
+            outcome="success",
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            http_status=status.HTTP_201_CREATED,
+            details={"target_role": user.role, "is_active": user.is_active},
+            critical=True,
+        )
         return self._to_admin_user_response(user, active_sessions=0, now=now)
 
     def list_users(
@@ -291,6 +304,7 @@ class AdminAccountService:
         actor: AuthContext,
     ) -> AdminUserResponse:
         user = self._get_user_or_404(user_id)
+        previous_role = user.role
         fields_set = payload.model_fields_set
 
         if "full_name" in fields_set:
@@ -340,6 +354,23 @@ class AdminAccountService:
             user.user_id,
             user.role,
         )
+        role_changed = previous_role != user.role
+        self.audit.record_event(
+            action="admin.user.role_changed" if role_changed else "admin.user.updated",
+            resource_type="user",
+            resource_id=user.user_id,
+            outcome="success",
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            http_status=status.HTTP_200_OK,
+            details={
+                "fields_updated": sorted(fields_set),
+                "previous_role": previous_role,
+                "new_role": user.role,
+                "unlocked": bool(payload.unlock_account),
+            },
+            critical=True,
+        )
         return self._to_admin_user_response(
             user,
             active_sessions=counts.get(user.user_id, 0),
@@ -365,6 +396,16 @@ class AdminAccountService:
             "Admin activated account (actor_user_id=%s, target_user_id=%s).",
             actor.user_id,
             user.user_id,
+        )
+        self.audit.record_event(
+            action="admin.user.activated",
+            resource_type="user",
+            resource_id=user.user_id,
+            outcome="success",
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            http_status=status.HTTP_200_OK,
+            critical=True,
         )
         return AdminUserActionResponse(
             detail="Account activated successfully.",
@@ -412,6 +453,17 @@ class AdminAccountService:
             user.user_id,
             revoked_count,
         )
+        self.audit.record_event(
+            action="admin.user.deactivated",
+            resource_type="user",
+            resource_id=user.user_id,
+            outcome="success",
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            http_status=status.HTTP_200_OK,
+            details={"revoked_sessions": revoked_count},
+            critical=True,
+        )
         return AdminUserActionResponse(
             detail="Account deactivated and active sessions revoked.",
             revoked_sessions=revoked_count,
@@ -438,6 +490,17 @@ class AdminAccountService:
             actor.user_id,
             user.user_id,
             revoked_count,
+        )
+        self.audit.record_event(
+            action="admin.user.sessions_revoked",
+            resource_type="user",
+            resource_id=user.user_id,
+            outcome="success",
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            http_status=status.HTTP_200_OK,
+            details={"revoked_sessions": revoked_count},
+            critical=True,
         )
         return AdminRevokeSessionsResponse(
             user_id=user.user_id,
@@ -593,6 +656,21 @@ class AdminAccountService:
             assignment.doctor_user_id,
             assignment.subject_id,
         )
+        self.audit.record_event(
+            action="admin.assignment.created",
+            resource_type="doctor_patient_assignment",
+            resource_id=assignment.assignment_id,
+            subject_id=assignment.subject_id,
+            outcome="success",
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            http_status=status.HTTP_201_CREATED,
+            details={
+                "clinician_user_id": assignment.doctor_user_id,
+                "clinician_role": clinician.role,
+            },
+            critical=True,
+        )
         return self._to_assignment_response(assignment, clinician, now=now)
 
     def list_assignments(
@@ -691,6 +769,18 @@ class AdminAccountService:
             assignment.doctor_user_id,
             assignment.subject_id,
         )
+        self.audit.record_event(
+            action="admin.assignment.revoked",
+            resource_type="doctor_patient_assignment",
+            resource_id=assignment.assignment_id,
+            subject_id=assignment.subject_id,
+            outcome="success",
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            http_status=status.HTTP_200_OK,
+            details={"clinician_user_id": assignment.doctor_user_id},
+            critical=True,
+        )
         return AdminAssignmentActionResponse(
             detail="Patient assignment revoked; historical record preserved.",
             assignment=self._to_assignment_response(assignment, clinician, now=now),
@@ -761,6 +851,18 @@ class AdminAccountService:
             assignment.assignment_id,
             assignment.doctor_user_id,
             assignment.subject_id,
+        )
+        self.audit.record_event(
+            action="admin.assignment.restored",
+            resource_type="doctor_patient_assignment",
+            resource_id=assignment.assignment_id,
+            subject_id=assignment.subject_id,
+            outcome="success",
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            http_status=status.HTTP_200_OK,
+            details={"clinician_user_id": assignment.doctor_user_id},
+            critical=True,
         )
         return AdminAssignmentActionResponse(
             detail="Patient assignment restored successfully.",

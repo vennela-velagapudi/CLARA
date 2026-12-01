@@ -25,8 +25,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep
+from backend.core.config import AppSettings, get_app_settings
 from backend.core.security import AuthContext, get_current_user, require_clinical_access
 from backend.db.models import DoctorPatientAssignment
+from backend.services.audit_service import AuditService
 
 
 class Role(StrEnum):
@@ -57,8 +59,22 @@ def require_roles(*allowed_roles: Role | str) -> Callable[..., AuthContext]:
     if not normalized or not normalized.issubset(VALID_ROLES):
         raise ValueError(f"Invalid RBAC role configuration: {sorted(normalized)}")
 
-    def _checker(auth_ctx: AuthContext = Depends(require_authenticated_user)) -> AuthContext:
+    def _checker(
+        auth_ctx: AuthContext = Depends(require_authenticated_user),
+        db: Session = Depends(get_db_session_dep),
+        settings: AppSettings = Depends(get_app_settings),
+    ) -> AuthContext:
         if auth_ctx.role not in normalized:
+            AuditService(db=db, settings=settings).record_event(
+                action="authz.rbac.denied",
+                resource_type="endpoint",
+                outcome="denied",
+                actor_user_id=auth_ctx.user_id,
+                actor_role=auth_ctx.role,
+                http_status=status.HTTP_403_FORBIDDEN,
+                details={"required_roles": sorted(normalized)},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=INSUFFICIENT_PERMISSION_DETAIL,
@@ -84,10 +100,24 @@ def require_clinical_roles(*allowed_roles: Role | str) -> Callable[..., AuthCont
     if not normalized or not normalized.issubset(VALID_ROLES):
         raise ValueError(f"Invalid clinical RBAC role configuration: {sorted(normalized)}")
 
-    def _checker(auth_ctx: AuthContext = Depends(require_clinical_access)) -> AuthContext:
+    def _checker(
+        auth_ctx: AuthContext = Depends(require_clinical_access),
+        db: Session = Depends(get_db_session_dep),
+        settings: AppSettings = Depends(get_app_settings),
+    ) -> AuthContext:
         if auth_ctx.auth_mode in {"local_dev_bypass", "token"}:
             return auth_ctx
         if auth_ctx.role not in normalized:
+            AuditService(db=db, settings=settings).record_event(
+                action="authz.rbac.denied",
+                resource_type="clinical_endpoint",
+                outcome="denied",
+                actor_user_id=auth_ctx.user_id,
+                actor_role=auth_ctx.role,
+                http_status=status.HTTP_403_FORBIDDEN,
+                details={"required_roles": sorted(normalized)},
+                critical=True,
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=INSUFFICIENT_PERMISSION_DETAIL,
@@ -114,6 +144,7 @@ def _verify_patient_assignment(
     subject_id: int,
     auth_ctx: AuthContext,
     db: Session,
+    settings: AppSettings | None = None,
 ) -> AuthContext:
     """Enforce active clinician-to-patient assignment authorization for non-admin JWT users.
 
@@ -131,6 +162,18 @@ def _verify_patient_assignment(
         return auth_ctx
 
     if auth_ctx.user_id is None:
+        AuditService(db=db, settings=settings).record_event(
+            action="authz.patient_access.denied",
+            resource_type="patient",
+            resource_id=str(subject_id),
+            subject_id=subject_id,
+            outcome="denied",
+            actor_user_id=None,
+            actor_role=auth_ctx.role,
+            http_status=status.HTTP_403_FORBIDDEN,
+            details={"reason": "missing_user_identity"},
+            critical=True,
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=PATIENT_ACCESS_DENIED_DETAIL,
@@ -144,6 +187,18 @@ def _verify_patient_assignment(
         )
     ).scalar_one_or_none()
     if assignment_id is None:
+        AuditService(db=db, settings=settings).record_event(
+            action="authz.patient_access.denied",
+            resource_type="patient",
+            resource_id=str(subject_id),
+            subject_id=subject_id,
+            outcome="denied",
+            actor_user_id=auth_ctx.user_id,
+            actor_role=auth_ctx.role,
+            http_status=status.HTTP_403_FORBIDDEN,
+            details={"reason": "no_active_assignment"},
+            critical=True,
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=PATIENT_ACCESS_DENIED_DETAIL,
@@ -156,24 +211,42 @@ def require_patient_access(
     subject_id: int = Path(..., gt=0, description="MIMIC-IV patient subject_id"),
     auth_ctx: AuthContext = Depends(require_clinical_read),
     db: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
 ) -> AuthContext:
     """Authorize read access to a specific patient (`doctor`/`auditor` assigned, or `admin`)."""
-    return _verify_patient_assignment(subject_id=subject_id, auth_ctx=auth_ctx, db=db)
+    return _verify_patient_assignment(
+        subject_id=subject_id,
+        auth_ctx=auth_ctx,
+        db=db,
+        settings=settings,
+    )
 
 
 def require_patient_generation_access(
     subject_id: int = Path(..., gt=0, description="MIMIC-IV patient subject_id"),
     auth_ctx: AuthContext = Depends(require_clinical_generation),
     db: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
 ) -> AuthContext:
     """Authorize summary/Q&A generation for a specific patient (`doctor` assigned, or `admin`)."""
-    return _verify_patient_assignment(subject_id=subject_id, auth_ctx=auth_ctx, db=db)
+    return _verify_patient_assignment(
+        subject_id=subject_id,
+        auth_ctx=auth_ctx,
+        db=db,
+        settings=settings,
+    )
 
 
 def require_patient_chat_access(
     subject_id: int = Path(..., gt=0, description="MIMIC-IV patient subject_id"),
     auth_ctx: AuthContext = Depends(require_clinical_chat),
     db: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
 ) -> AuthContext:
     """Authorize patient chatbot access for a specific patient (`doctor` assigned, or `admin`)."""
-    return _verify_patient_assignment(subject_id=subject_id, auth_ctx=auth_ctx, db=db)
+    return _verify_patient_assignment(
+        subject_id=subject_id,
+        auth_ctx=auth_ctx,
+        db=db,
+        settings=settings,
+    )

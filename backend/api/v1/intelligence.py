@@ -10,7 +10,9 @@ from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep, get_embedding_provider, get_ollama_client
 from backend.core.config import AppSettings, get_app_settings
+from backend.core.rate_limit import rate_limit_clinical_ai
 from backend.core.rbac import require_patient_access, require_patient_generation_access
+from backend.core.security import AuthContext
 from backend.llm.ollama_client import OllamaClient
 from backend.retrieval.embeddings import EmbeddingProvider
 from backend.schemas.clinical import LabEventItem
@@ -23,6 +25,7 @@ from backend.schemas.intelligence import (
     LabRecentItem,
     LabTestTrendResponse,
 )
+from backend.services.audit_service import AuditService
 from backend.services.handoff_service import ClinicalHandoffService
 from backend.services.lab_trends_service import LabTrendsService
 from backend.services.qa_service import ClinicianQAService
@@ -43,7 +46,7 @@ HadmFilterParam = Annotated[int | None, Query(gt=0, description="Optional hospit
 @router.get(
     "/{subject_id}/handoff-summary",
     response_model=HandoffSummaryResponse,
-    dependencies=[Depends(require_patient_generation_access)],
+    dependencies=[Depends(rate_limit_clinical_ai)],
     summary="Generate complete patient-scoped longitudinal clinical handoff summary",
 )
 def get_handoff_summary(
@@ -52,12 +55,26 @@ def get_handoff_summary(
         default=True,
         description="Use local Ollama synthesis when available (deterministic fallback on failure).",
     ),
+    auth: AuthContext = Depends(require_patient_generation_access),
     session: Session = Depends(get_db_session_dep),
     settings: AppSettings = Depends(get_app_settings),
     ollama: OllamaClient = Depends(get_ollama_client),
 ) -> HandoffSummaryResponse:
     service = ClinicalHandoffService(session, settings=settings, ollama_client=ollama)
-    return service.generate_handoff_summary(subject_id, use_llm=use_llm)
+    result = service.generate_handoff_summary(subject_id, use_llm=use_llm)
+    AuditService(db=session, settings=settings).record_event(
+        action="clinical.summary.generated",
+        resource_type="patient",
+        resource_id=str(subject_id),
+        subject_id=subject_id,
+        outcome="success",
+        actor_user_id=auth.user_id,
+        actor_role=auth.role,
+        http_status=200,
+        details={"endpoint": "handoff_summary", "generation_mode": result.generation_mode},
+        critical=False,
+    )
+    return result
 
 
 @router.get(
@@ -163,12 +180,13 @@ def get_lab_test_trend(
 @router.post(
     "/{subject_id}/ask",
     response_model=ClinicianAnswerResponse,
-    dependencies=[Depends(require_patient_generation_access)],
+    dependencies=[Depends(rate_limit_clinical_ai)],
     summary="Answer a clinician question strictly from patient-scoped hybrid SQL + pgvector evidence",
 )
 def ask_patient_question(
     subject_id: SubjectIdParam,
     payload: ClinicianQuestionRequest,
+    auth: AuthContext = Depends(require_patient_generation_access),
     session: Session = Depends(get_db_session_dep),
     settings: AppSettings = Depends(get_app_settings),
     ollama: OllamaClient = Depends(get_ollama_client),
@@ -180,4 +198,20 @@ def ask_patient_question(
         ollama_client=ollama,
         embedding_provider=embedding_provider,
     )
-    return service.answer_question(subject_id, payload)
+    result = service.answer_question(subject_id, payload)
+    AuditService(db=session, settings=settings).record_event(
+        action="clinical.qa.requested",
+        resource_type="patient",
+        resource_id=str(subject_id),
+        subject_id=subject_id,
+        outcome="success",
+        actor_user_id=auth.user_id,
+        actor_role=auth.role,
+        http_status=200,
+        details={
+            "answer_status": result.answer_status,
+            "generation_mode": result.generation_mode,
+        },
+        critical=False,
+    )
+    return result

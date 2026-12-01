@@ -508,3 +508,35 @@ export interface SecurityAccountOverviewResponse {
   rbac_enforced: boolean;
   patient_assignment_enforced: boolean;
 }
+
+export interface AuditLogItemResponse {
+  id: number;
+  event_id: string;
+  occurred_at: string;
+  actor_user_id: number | null;
+  actor_role: string | null;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  subject_id: number | null;
+  outcome: string;
+  http_status: number | null;
+  request_id: string | null;
+  ip_address: string | null;
+  user_agent: string | null;
+  details: Record<string, unknown>;
+  previous_hash: string;
+  event_hash: string;
+}
+
+export interface AuditChainVerificationResponse {
+  valid: boolean;
+  checked_count: number;
+  latest_event_id: string | null;
+  latest_event_hash: string | null;
+  first_invalid_id: number | null;
+  first_invalid_event_id: string | null;
+  failure_reason: string | null;
+  verified_at: string;
+  chain_limitation_note: string;
+}
