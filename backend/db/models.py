@@ -662,7 +662,11 @@ class ClinicalEmbedding(Base):
         Index("ix_clinical_embeddings_source", "source_table", "source_record_id"),
     )
 
-    embedding_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    embedding_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
     subject_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("patients.subject_id"), nullable=True
     )
@@ -686,7 +690,7 @@ class ClinicalEmbedding(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, server_default="{}"
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False, server_default="{}"
     )
 
 

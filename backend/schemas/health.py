@@ -50,3 +50,22 @@ class LLMHealthResponse(BaseModel):
     deterministic_fallback_enabled: bool
     external_llm_enabled: bool
     detail: str | None = None
+
+
+class EmbeddingTableCoverageSchema(BaseModel):
+    source_table: str
+    eligible_count: int
+    embedded_count: int
+    distinct_patients: int
+    coverage_pct: float
+
+
+class EmbeddingCoverageResponse(BaseModel):
+    embedding_model: str
+    embedding_dimension: int = 768
+    total_eligible: int
+    total_embedded: int
+    total_coverage_pct: float
+    distinct_patients_covered: int
+    notes_module_available: bool = False
+    by_table: list[EmbeddingTableCoverageSchema] = Field(default_factory=list)

@@ -14,6 +14,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import Engine
@@ -21,6 +22,8 @@ from sqlalchemy import Engine
 from backend.core.config import AppSettings, get_app_settings
 from backend.core.exceptions import LLMServiceError
 from backend.db.session import check_pgvector_status
+
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 @dataclass(frozen=True)
@@ -114,6 +117,14 @@ class OllamaEmbeddingProvider(EmbeddingProvider):
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
+
+        parsed = urlparse(self.settings.ollama_base_url)
+        host = (parsed.hostname or "").lower()
+        if not self.settings.allow_external_llm and host not in _LOCAL_HOSTS:
+            raise LLMServiceError(
+                "External embedding endpoints are blocked when ALLOW_EXTERNAL_LLM=false.",
+                code="external_embedding_blocked",
+            )
 
         url = f"{self.settings.ollama_base_url.rstrip('/')}/api/embed"
         payload: dict[str, Any] = {

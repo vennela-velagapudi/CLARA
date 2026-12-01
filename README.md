@@ -102,8 +102,9 @@ Copy [`.env.example`](.env.example) to `.env` and fill in your local `POSTGRES_H
 
 # Key verified Phase 3A & Phase 3B endpoints:
 #   GET  http://127.0.0.1:8000/health
-#   GET  http://127.0.0.1:8000/api/v1/health/database
-#   GET  http://127.0.0.1:8000/api/v1/health/llm
+#   GET    http://127.0.0.1:8000/api/v1/health/database
+#   GET    http://127.0.0.1:8000/api/v1/health/llm
+#   GET    http://127.0.0.1:8000/api/v1/health/embeddings
 #   GET  http://127.0.0.1:8000/api/v1/patients
 #   GET  http://127.0.0.1:8000/api/v1/patients/{subject_id}/handoff-summary
 #   GET  http://127.0.0.1:8000/api/v1/patients/{subject_id}/labs/trends
@@ -123,6 +124,7 @@ For full backend design, API endpoints, Phase 3B clinical intelligence report, P
 - [`docs/phase-3c-frontend-report.md`](docs/phase-3c-frontend-report.md)
 - [`docs/phase-3d-patient-chatbot-report.md`](docs/phase-3d-patient-chatbot-report.md)
 - [`docs/phase-4a-pgvector-report.md`](docs/phase-4a-pgvector-report.md)
+- [`docs/phase-4b-embedding-report.md`](docs/phase-4b-embedding-report.md)
 - [`docs/local-llm-setup.md`](docs/local-llm-setup.md)
 - [`docs/security-and-privacy.md`](docs/security-and-privacy.md)
 
@@ -147,6 +149,19 @@ npm --prefix frontend run test:ci
 npm --prefix frontend run build
 ```
 
+#### 6. Phase 4B — Local Clinical Embedding Generation (`nomic-embed-text:latest`, 768 dims)
+
+```powershell
+# Check current embedding coverage by source table (zero clinical content printed)
+.venv\Scripts\python.exe scripts\embeddings\generate_embeddings.py --status-only
+
+# Run sample validation on first 2 patients
+.venv\Scripts\python.exe scripts\embeddings\generate_embeddings.py --sample-patients 2 --batch-size 64
+
+# Generate / resume embeddings across all 100 patients (idempotent upserts)
+.venv\Scripts\python.exe scripts\embeddings\generate_embeddings.py --batch-size 64 --max-retries 3
+```
+
 ---
 
 ## Development Phases
@@ -159,7 +174,8 @@ npm --prefix frontend run build
 - **Phase 3C — Doctor-Facing Frontend Development (Completed):** Responsive Next.js 16 + React 19 + TypeScript + Tailwind CSS v4 clinical web application under [`frontend/`](frontend/) featuring Dashboard, Patient Directory, Patient Profile, Clinical Timeline, Recharts Laboratory Trends (with mixed-unit and missing-numeric guards), Longitudinal Handoff Summary, Clinician Q&A Assistant with expandable DB evidence provenance, Jest test suite (`frontend/__tests__/`), and [`docs/phase-3c-frontend-report.md`](docs/phase-3c-frontend-report.md).
 - **Phase 3D — Patient-Specific Persistent Chatbot (Completed):** Dedicated **"Ask CLARA about this Patient"** chatbot embedded inside every patient's summary/profile page (`/patients/[subject_id]`), backed by independent per-patient PostgreSQL sessions (`patient_chat_sessions` & `patient_chat_messages`, Alembic migration `0002_patient_chat_tables` with composite `(session_id, subject_id)` FK isolation), conversation-aware follow-up context scoped strictly to the active patient, `/api/v1/patients/{subject_id}/chat*` endpoints, automated isolation tests (`tests/test_phase3d_patient_chat.py`, `frontend/__tests__/patient-chatbot.test.tsx`), and [`docs/phase-3d-patient-chatbot-report.md`](docs/phase-3d-patient-chatbot-report.md).
 - **Phase 4A — PostgreSQL `pgvector` Setup & Verification (Completed):** Lossless staged migration and cutover to Docker `pgvector/pgvector:pg16` (`PostgreSQL 16.16`, `pgvector 0.8.7`) on `127.0.0.1:5433` (preserving original Windows cluster and external backup untouched), Alembic migration `0003_enable_pgvector_768` upgrading `clinical_embeddings.embedding` to native `vector(768)` (matching local Ollama `nomic-embed-text`) with HNSW cosine index (`vector_cosine_ops`), automated 768-dim vector insertion/similarity/dimension/isolation tests (`tests/test_phase4a_pgvector.py`), and [`docs/phase-4a-pgvector-report.md`](docs/phase-4a-pgvector-report.md).
-- **Phase 4B — Hybrid SQL + Vector Retrieval (Next):** Local embedding generation & patient-scoped hybrid SQL + `pgvector` retrieval pipeline over verified local clinical text sources.
+- **Phase 4B — Clinical Embedding Generation & Storage (Completed):** Deterministic, null-preserving clinical text builders across 10 structured MIMIC-IV Demo 2.2 clinical domains (`backend/retrieval/clinical_text_builder.py`), resumable batch local Ollama embedding pipeline with 768-dim validation, retries, idempotent upserts, privacy-safe logging, coverage API (`GET /api/v1/health/embeddings`), and patient-scoped vector search (`backend/retrieval/embedding_pipeline.py`), indexing `38,883 / 38,883` (`100.00%`) embeddings across all `100` patients (`0` failures), verified with [`tests/test_phase4b_embeddings.py`](tests/test_phase4b_embeddings.py) and [`docs/phase-4b-embedding-report.md`](docs/phase-4b-embedding-report.md).
+- **Phase 4C — Hybrid SQL + Vector Retrieval Fusion (Next):** Combine deterministic SQL clinical retrieval with patient-scoped `pgvector` cosine retrieval to enrich Q&A, Handoff Summary, and Patient Chatbot answers.
 
 ---
 

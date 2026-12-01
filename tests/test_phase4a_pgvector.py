@@ -132,7 +132,10 @@ def test_02_vector_768_insertion_and_cosine_similarity_retrieval(pg_engine) -> N
             l2_dist = ClinicalEmbedding.embedding.l2_distance(v_exact).label("l2_dist")
             stmt = (
                 select(ClinicalEmbedding.source_record_id, cos_dist, l2_dist)
-                .where(ClinicalEmbedding.subject_id == sid)
+                .where(
+                    ClinicalEmbedding.subject_id == sid,
+                    ClinicalEmbedding.source_table == "synthetic_test",
+                )
                 .order_by(cos_dist.asc())
             )
             rows = session.execute(stmt).all()
@@ -174,6 +177,9 @@ def test_03_vector_dimension_validation_rejects_wrong_dimensions(pg_engine) -> N
 
 
 def test_04_patient_specific_vector_filtering_prevents_cross_patient_leakage(pg_engine) -> None:
+    with pg_engine.connect() as conn:
+        count_before = int(conn.execute(text("SELECT COUNT(*) FROM clinical_embeddings;")).scalar_one())
+
     with pg_engine.connect() as conn:
         trans = conn.begin()
         try:
@@ -218,7 +224,10 @@ def test_04_patient_specific_vector_filtering_prevents_cross_patient_leakage(pg_
             cos_dist = ClinicalEmbedding.embedding.cosine_distance(query_vec)
             results_a = session.execute(
                 select(ClinicalEmbedding)
-                .where(ClinicalEmbedding.subject_id == sid_a)
+                .where(
+                    ClinicalEmbedding.subject_id == sid_a,
+                    ClinicalEmbedding.source_table == "synthetic_test",
+                )
                 .order_by(cos_dist.asc())
                 .limit(5)
             ).scalars().all()
@@ -230,10 +239,10 @@ def test_04_patient_specific_vector_filtering_prevents_cross_patient_leakage(pg_
         finally:
             trans.rollback()
 
-    # Confirm zero synthetic test rows persisted
+    # Confirm zero synthetic test rows persisted (row count unchanged after rollback)
     with pg_engine.connect() as conn:
         remaining = int(conn.execute(text("SELECT COUNT(*) FROM clinical_embeddings;")).scalar_one())
-        assert remaining == 0
+        assert remaining == count_before
 
 
 def test_05_api_database_health_reports_pgvector_ready() -> None:

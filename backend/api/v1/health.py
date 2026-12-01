@@ -5,14 +5,18 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy import Engine, inspect
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
-from backend.api.deps import get_db_engine, get_ollama_client
+from backend.api.deps import get_db_engine, get_db_session_dep, get_ollama_client
 from backend.db.config import get_db_settings
 from backend.db.session import check_db_connection
 from backend.llm.ollama_client import OllamaClient
+from backend.retrieval.embedding_pipeline import get_embedding_coverage
 from backend.retrieval.embeddings import inspect_vector_storage_status
 from backend.schemas.health import (
     DatabaseHealthResponse,
+    EmbeddingCoverageResponse,
+    EmbeddingTableCoverageSchema,
     LLMHealthResponse,
     PgVectorStatusSchema,
 )
@@ -109,3 +113,33 @@ def llm_health(
     ollama: OllamaClient = Depends(get_ollama_client),
 ) -> LLMHealthResponse:
     return ollama.check_health()
+
+
+@router.get(
+    "/embeddings",
+    response_model=EmbeddingCoverageResponse,
+    summary="Report aggregate clinical embedding coverage by source table (zero clinical content)",
+)
+def embeddings_coverage(
+    session: Session = Depends(get_db_session_dep),
+) -> EmbeddingCoverageResponse:
+    report = get_embedding_coverage(session)
+    return EmbeddingCoverageResponse(
+        embedding_model=report.embedding_model,
+        embedding_dimension=768,
+        total_eligible=report.total_eligible,
+        total_embedded=report.total_embedded,
+        total_coverage_pct=report.total_coverage_pct,
+        distinct_patients_covered=report.distinct_patients_covered,
+        notes_module_available=report.notes_module_available,
+        by_table=[
+            EmbeddingTableCoverageSchema(
+                source_table=r.source_table,
+                eligible_count=r.eligible_count,
+                embedded_count=r.embedded_count,
+                distinct_patients=r.distinct_patients,
+                coverage_pct=r.coverage_pct,
+            )
+            for r in report.by_table
+        ],
+    )

@@ -27,6 +27,9 @@ Checks PostgreSQL connectivity (`clara_db`), verifies all `22` clinical/dictiona
 ### `GET /api/v1/health/llm`
 Queries local Ollama (`GET /api/tags`) and reports `status` (`healthy`, `degraded`, or `unavailable`), `reachable`, `configured_model`, `configured_model_available`, `configured_embedding_model`, `configured_embedding_model_available`, `available_models`, and `deterministic_fallback_enabled`.
 
+### `GET /api/v1/health/embeddings`
+Reports aggregate Phase 4B clinical embedding coverage across all 10 supported structured source tables (`embedding_model`, `embedding_dimension=768`, `total_eligible`, `total_embedded`, `total_coverage_pct`, `distinct_patients_covered`, `notes_module_available=false`, and per-table counts). Outputs aggregate metadata only—zero clinical content.
+
 ---
 
 ## 3. Patient & Clinical Retrieval Endpoints (`/api/v1/patients`)
