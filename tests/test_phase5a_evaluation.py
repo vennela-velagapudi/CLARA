@@ -213,7 +213,7 @@ def robustness_client():
     app.dependency_overrides[get_embedding_provider] = lambda: _StaticVecProvider()
     app.dependency_overrides[require_clinical_access] = lambda: AuthContext(
         authenticated=True,
-        role="doctor",
+        role="admin",
         auth_mode="jwt",
         user_id=1,
     )

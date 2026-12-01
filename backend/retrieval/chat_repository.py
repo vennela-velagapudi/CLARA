@@ -1,10 +1,14 @@
-"""Strictly patient-scoped repository for persistent patient chatbot sessions and messages.
+"""Strictly clinician-owned, patient-scoped repository for persistent chatbot sessions.
 
-Isolation guarantees:
+Isolation & ownership guarantees (Phase 3D + Phase 6C):
 - Validates `subject_id` exists in `patients` before reading or writing.
-- Every query filters explicitly by BOTH `subject_id` and `session_id`.
-- Rejects any attempt to save a message or evidence item under a mismatched `subject_id`
-  (enforced both in application logic and via PostgreSQL composite FK `(session_id, subject_id)`).
+- Every clinician-owned session is uniquely scoped to `(owner_user_id, subject_id)` and
+  `is_legacy == False`.
+- Pre-Phase-6C legacy sessions (`is_legacy == True, owner_user_id IS NULL`) are strictly
+  preserved and NEVER returned, modified, deleted, or claimed by normal chat endpoints.
+- Every message read/write/clear filters explicitly by `subject_id`, `session_id`, AND
+  `owner_user_id`, reinforced by PostgreSQL & SQLite composite foreign keys
+  `(session_id, subject_id)` and `(session_id, subject_id, owner_user_id)`.
 - Never logs clinical message content or retrieved patient data.
 """
 
@@ -21,7 +25,7 @@ from backend.schemas.intelligence import ClinicianAnswerResponse
 
 
 class PatientChatRepository:
-    """Parameterized, strictly patient-isolated persistence for chatbot conversations."""
+    """Parameterized, strictly owner- and patient-isolated persistence for chatbot sessions."""
 
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -34,11 +38,32 @@ class PatientChatRepository:
             raise PatientNotFoundError(subject_id)
         return patient
 
-    def get_or_create_session(self, subject_id: int) -> PatientChatSession:
-        """Return the dedicated chat session for `subject_id`, creating it if absent."""
+    @staticmethod
+    def _owner_filter_session(owner_user_id: int | None):
+        if owner_user_id is None:
+            return PatientChatSession.owner_user_id.is_(None)
+        return PatientChatSession.owner_user_id == owner_user_id
+
+    @staticmethod
+    def _owner_filter_message(owner_user_id: int | None):
+        if owner_user_id is None:
+            return PatientChatMessage.owner_user_id.is_(None)
+        return PatientChatMessage.owner_user_id == owner_user_id
+
+    def get_or_create_session(
+        self,
+        subject_id: int,
+        *,
+        owner_user_id: int | None = None,
+    ) -> PatientChatSession:
+        """Return the dedicated non-legacy chat session for `(owner_user_id, subject_id)`."""
         self._require_patient(subject_id)
         existing = self.session.execute(
-            select(PatientChatSession).where(PatientChatSession.subject_id == subject_id)
+            select(PatientChatSession).where(
+                PatientChatSession.subject_id == subject_id,
+                self._owner_filter_session(owner_user_id),
+                PatientChatSession.is_legacy.is_(False),
+            )
         ).scalar_one_or_none()
         if existing is not None:
             return existing
@@ -46,6 +71,8 @@ class PatientChatRepository:
         now = datetime.now(timezone.utc)
         chat_session = PatientChatSession(
             subject_id=subject_id,
+            owner_user_id=owner_user_id,
+            is_legacy=False,
             created_at=now,
             updated_at=now,
         )
@@ -55,28 +82,51 @@ class PatientChatRepository:
             self.session.refresh(chat_session)
         except Exception:
             self.session.rollback()
-            # Handle race condition if another concurrent request created the session first.
+            # Handle race condition if another concurrent request created the same owned session.
             existing = self.session.execute(
-                select(PatientChatSession).where(PatientChatSession.subject_id == subject_id)
+                select(PatientChatSession).where(
+                    PatientChatSession.subject_id == subject_id,
+                    self._owner_filter_session(owner_user_id),
+                    PatientChatSession.is_legacy.is_(False),
+                )
             ).scalar_one_or_none()
             if existing is not None:
                 return existing
             raise
         return chat_session
 
+    def get_owned_session_by_id(
+        self,
+        session_id: int,
+        *,
+        subject_id: int,
+        owner_user_id: int | None,
+    ) -> PatientChatSession | None:
+        """Fetch a session ONLY if it matches `(session_id, subject_id, owner_user_id)` and is not legacy."""
+        return self.session.execute(
+            select(PatientChatSession).where(
+                PatientChatSession.session_id == session_id,
+                PatientChatSession.subject_id == subject_id,
+                self._owner_filter_session(owner_user_id),
+                PatientChatSession.is_legacy.is_(False),
+            )
+        ).scalar_one_or_none()
+
     def list_messages(
         self,
         subject_id: int,
         session_id: int,
         *,
+        owner_user_id: int | None = None,
         limit: int = 200,
     ) -> list[PatientChatMessage]:
-        """List chronological messages strictly belonging to `(session_id, subject_id)`."""
+        """List chronological messages strictly belonging to `(session_id, subject_id, owner_user_id)`."""
         stmt = (
             select(PatientChatMessage)
             .where(
                 PatientChatMessage.subject_id == subject_id,
                 PatientChatMessage.session_id == session_id,
+                self._owner_filter_message(owner_user_id),
             )
             .order_by(PatientChatMessage.created_at.asc(), PatientChatMessage.message_id.asc())
             .limit(limit)
@@ -88,14 +138,16 @@ class PatientChatRepository:
         subject_id: int,
         session_id: int,
         *,
+        owner_user_id: int | None = None,
         max_messages: int = 6,
     ) -> list[PatientChatMessage]:
-        """Return the most recent `max_messages` strictly for `(session_id, subject_id)` in chronological order."""
+        """Return the most recent `max_messages` strictly for `(session_id, subject_id, owner_user_id)`."""
         stmt = (
             select(PatientChatMessage)
             .where(
                 PatientChatMessage.subject_id == subject_id,
                 PatientChatMessage.session_id == session_id,
+                self._owner_filter_message(owner_user_id),
             )
             .order_by(PatientChatMessage.message_id.desc())
             .limit(max_messages)
@@ -109,12 +161,17 @@ class PatientChatRepository:
         subject_id: int,
         chat_session: PatientChatSession,
         *,
+        owner_user_id: int | None = None,
         user_content: str,
         answer: ClinicianAnswerResponse,
     ) -> tuple[PatientChatMessage, PatientChatMessage]:
-        """Persist a user message and grounded assistant response strictly under `(session_id, subject_id)`."""
+        """Persist a user message and grounded assistant response under `(session_id, subject_id, owner_user_id)`."""
+        if chat_session.is_legacy:
+            raise PermissionError("Refused chat write: legacy chat sessions are read-protected.")
         if chat_session.subject_id != subject_id:
             raise ValueError("Refused cross-patient chat write: session subject_id mismatch.")
+        if chat_session.owner_user_id != owner_user_id:
+            raise PermissionError("Refused cross-clinician chat write: session owner mismatch.")
         if answer.subject_id != subject_id:
             raise ValueError("Refused cross-patient chat write: answer subject_id mismatch.")
         for ev in answer.evidence:
@@ -125,6 +182,7 @@ class PatientChatRepository:
         user_msg = PatientChatMessage(
             session_id=chat_session.session_id,
             subject_id=subject_id,
+            owner_user_id=owner_user_id,
             role="user",
             content=user_content,
             routed_domains_json=[],
@@ -138,6 +196,7 @@ class PatientChatRepository:
         assistant_msg = PatientChatMessage(
             session_id=chat_session.session_id,
             subject_id=subject_id,
+            owner_user_id=owner_user_id,
             role="assistant",
             content=answer.answer,
             answer_status=answer.answer_status,
@@ -164,14 +223,25 @@ class PatientChatRepository:
             raise
         return user_msg, assistant_msg
 
-    def clear_messages(self, subject_id: int, chat_session: PatientChatSession) -> int:
-        """Delete ONLY messages belonging to `(chat_session.session_id, subject_id)`."""
+    def clear_messages(
+        self,
+        subject_id: int,
+        chat_session: PatientChatSession,
+        *,
+        owner_user_id: int | None = None,
+    ) -> int:
+        """Delete ONLY messages belonging to `(chat_session.session_id, subject_id, owner_user_id)`."""
+        if chat_session.is_legacy:
+            raise PermissionError("Refused chat clear: legacy chat sessions cannot be cleared.")
         if chat_session.subject_id != subject_id:
             raise ValueError("Refused cross-patient chat clear: session subject_id mismatch.")
+        if chat_session.owner_user_id != owner_user_id:
+            raise PermissionError("Refused cross-clinician chat clear: session owner mismatch.")
 
         stmt = delete(PatientChatMessage).where(
             PatientChatMessage.subject_id == subject_id,
             PatientChatMessage.session_id == chat_session.session_id,
+            self._owner_filter_message(owner_user_id),
         )
         try:
             result = self.session.execute(stmt)

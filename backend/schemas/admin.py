@@ -91,4 +91,43 @@ class SecurityAccountOverviewResponse(BaseModel):
     auth_enabled: bool
     jwt_configured: bool
     rbac_enforced: bool = True
-    patient_assignment_enforced: bool = False
+    patient_assignment_enforced: bool = True
+
+
+# ==============================================================================
+# Phase 6C — Clinician-to-Patient Assignment Schemas
+# ==============================================================================
+
+
+class AdminCreateAssignmentRequest(BaseModel):
+    """Explicitly permitted fields for creating a clinician-to-patient assignment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    doctor_user_id: int = Field(..., gt=0, description="Target active clinician user_id (`doctor` or `auditor`).")
+    subject_id: int = Field(..., gt=0, description="Target MIMIC-IV patient subject_id.")
+
+
+class DoctorPatientAssignmentResponse(BaseModel):
+    """Safe representation of a clinician-to-patient assignment record."""
+
+    assignment_id: int
+    doctor_user_id: int
+    doctor_email: str
+    doctor_full_name: str
+    doctor_role: str
+    subject_id: int
+    assigned_by_user_id: int | None = None
+    assigned_at: datetime
+    revoked_at: datetime | None = None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminAssignmentActionResponse(BaseModel):
+    """Response for revoking or restoring a clinician-to-patient assignment."""
+
+    status: str = "ok"
+    detail: str
+    assignment: DoctorPatientAssignmentResponse

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep, get_embedding_provider
 from backend.core.config import AppSettings, get_app_settings
-from backend.core.rbac import require_clinical_read
+from backend.core.rbac import require_patient_access
 from backend.retrieval.embeddings import EmbeddingProvider
 from backend.retrieval.hybrid_retrieval import HybridRetrievalService
 from backend.schemas.retrieval import HybridRetrievalRequest, HybridRetrievalResponse
@@ -17,7 +17,7 @@ from backend.schemas.retrieval import HybridRetrievalRequest, HybridRetrievalRes
 router = APIRouter(
     prefix="/patients",
     tags=["Hybrid Retrieval"],
-    dependencies=[Depends(require_clinical_read)],
+    dependencies=[Depends(require_patient_access)],
 )
 
 SubjectIdParam = Annotated[int, Path(gt=0, description="MIMIC-IV patient subject_id")]

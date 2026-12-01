@@ -36,7 +36,7 @@ from backend.core.auth_crypto import (
 )
 from backend.core.config import AppSettings
 from backend.core.logging import SensitiveDataRedactingFilter
-from backend.db.models import AuthSession, Base, Patient, User
+from backend.db.models import AuthSession, Base, DoctorPatientAssignment, Patient, User
 from backend.main import create_app
 
 TEST_JWT_SECRET = "clara-phase6a-synthetic-signing-secret-9f8e7d6c5b4a3210!"
@@ -70,16 +70,15 @@ def _build_auth_test_app(
                 anchor_year_group="2014 - 2016",
             )
         )
-        db.add(
-            User(
-                email="dr.clara@hospital.org",
-                full_name="Dr. Clara Rivera",
-                password_hash=hash_password(STRONG_PASSWORD),
-                role="doctor",
-                department="Internal Medicine",
-                is_active=True,
-            )
+        clara = User(
+            email="dr.clara@hospital.org",
+            full_name="Dr. Clara Rivera",
+            password_hash=hash_password(STRONG_PASSWORD),
+            role="doctor",
+            department="Internal Medicine",
+            is_active=True,
         )
+        db.add(clara)
         db.add(
             User(
                 email="inactive.doc@hospital.org",
@@ -88,6 +87,14 @@ def _build_auth_test_app(
                 role="doctor",
                 department="Cardiology",
                 is_active=False,
+            )
+        )
+        db.flush()
+        db.add(
+            DoctorPatientAssignment(
+                doctor_user_id=clara.user_id,
+                subject_id=90001,
+                is_active=True,
             )
         )
         db.commit()

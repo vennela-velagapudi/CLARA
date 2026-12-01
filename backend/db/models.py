@@ -702,17 +702,44 @@ class ClinicalEmbedding(Base):
 
 
 class PatientChatSession(Base):
-    """Dedicated per-patient persistent chatbot session strictly scoped to one subject_id."""
+    """Dedicated per-clinician, per-patient persistent chatbot session.
+
+    Phase 6C ownership rules:
+    - Authenticated clinicians own independent sessions scoped to `(owner_user_id, subject_id)`.
+    - Pre-Phase-6C legacy sessions are preserved with `owner_user_id=None, is_legacy=True`
+      and are never exposed to or claimable by normal clinician endpoints.
+    """
 
     __tablename__ = "patient_chat_sessions"
     __table_args__ = (
-        UniqueConstraint("subject_id", name="uq_patient_chat_sessions_subject_id"),
         UniqueConstraint(
             "session_id",
             "subject_id",
             name="uq_patient_chat_sessions_session_subject",
         ),
+        UniqueConstraint(
+            "session_id",
+            "subject_id",
+            "owner_user_id",
+            name="uq_patient_chat_sessions_session_subject_owner",
+        ),
+        Index(
+            "uq_patient_chat_sessions_owner_subject",
+            "owner_user_id",
+            "subject_id",
+            unique=True,
+            postgresql_where=text("owner_user_id IS NOT NULL"),
+            sqlite_where=text("owner_user_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_patient_chat_sessions_dev_subject",
+            "subject_id",
+            unique=True,
+            postgresql_where=text("owner_user_id IS NULL AND is_legacy IS FALSE"),
+            sqlite_where=text("owner_user_id IS NULL AND is_legacy = 0"),
+        ),
         Index("ix_patient_chat_sessions_subject_id", "subject_id"),
+        Index("ix_patient_chat_sessions_owner_subject", "owner_user_id", "subject_id"),
     )
 
     session_id: Mapped[int] = mapped_column(
@@ -722,6 +749,14 @@ class PatientChatSession(Base):
     )
     subject_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    owner_user_id: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    is_legacy: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -735,7 +770,7 @@ class PatientChatSession(Base):
 
 
 class PatientChatMessage(Base):
-    """Individual user or assistant message locked to (session_id, subject_id) via composite FK."""
+    """Individual user or assistant message locked to `(session_id, subject_id, owner_user_id)`."""
 
     __tablename__ = "patient_chat_messages"
     __table_args__ = (
@@ -745,8 +780,19 @@ class PatientChatMessage(Base):
             ondelete="CASCADE",
             name="fk_patient_chat_messages_session_subject",
         ),
+        ForeignKeyConstraint(
+            ["session_id", "subject_id", "owner_user_id"],
+            [
+                "patient_chat_sessions.session_id",
+                "patient_chat_sessions.subject_id",
+                "patient_chat_sessions.owner_user_id",
+            ],
+            ondelete="CASCADE",
+            name="fk_patient_chat_messages_session_subject_owner",
+        ),
         Index("ix_patient_chat_messages_subject_created", "subject_id", "created_at", "message_id"),
         Index("ix_patient_chat_messages_session_created", "session_id", "created_at", "message_id"),
+        Index("ix_patient_chat_messages_owner_subject", "owner_user_id", "subject_id"),
     )
 
     message_id: Mapped[int] = mapped_column(
@@ -759,6 +805,11 @@ class PatientChatMessage(Base):
     )
     subject_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("patients.subject_id"), nullable=False
+    )
+    owner_user_id: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=True,
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
@@ -871,3 +922,70 @@ class AuthSession(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# ==============================================================================
+# Phase 6C — Clinician-to-Patient Assignment Authorization
+# ==============================================================================
+
+
+class DoctorPatientAssignment(Base):
+    """Auditable assignment linking a clinician (`doctor` or `auditor`) to a patient.
+
+    - Enforces at most one active assignment per `(doctor_user_id, subject_id)` via a
+      partial unique index (`WHERE is_active IS TRUE`).
+    - Revoking an assignment sets `is_active=False` and `revoked_at=now()`, preserving
+      full historical assignment records without deleting rows.
+    """
+
+    __tablename__ = "doctor_patient_assignments"
+    __table_args__ = (
+        Index(
+            "uq_doctor_patient_assignments_active",
+            "doctor_user_id",
+            "subject_id",
+            unique=True,
+            postgresql_where=text("is_active IS TRUE"),
+            sqlite_where=text("is_active = 1"),
+        ),
+        Index("ix_doctor_patient_assignments_doctor_active", "doctor_user_id", "is_active"),
+        Index("ix_doctor_patient_assignments_subject_active", "subject_id", "is_active"),
+        Index("ix_doctor_patient_assignments_assigned_by", "assigned_by_user_id"),
+    )
+
+    assignment_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    doctor_user_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    subject_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("patients.subject_id"),
+        nullable=False,
+    )
+    assigned_by_user_id: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        ForeignKey("users.user_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    assigned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )

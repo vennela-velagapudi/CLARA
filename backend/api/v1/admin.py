@@ -12,11 +12,14 @@ from backend.core.config import AppSettings, get_app_settings
 from backend.core.rbac import require_admin, require_auditor_or_admin
 from backend.core.security import AuthContext
 from backend.schemas.admin import (
+    AdminAssignmentActionResponse,
+    AdminCreateAssignmentRequest,
     AdminCreateUserRequest,
     AdminRevokeSessionsResponse,
     AdminUpdateUserRequest,
     AdminUserActionResponse,
     AdminUserResponse,
+    DoctorPatientAssignmentResponse,
     RoleLiteral,
     SecurityAccountOverviewResponse,
 )
@@ -36,6 +39,7 @@ security_router = APIRouter(
 )
 
 UserIdParam = Annotated[int, Path(gt=0, description="Target clinician user_id")]
+AssignmentIdParam = Annotated[int, Path(gt=0, description="Target assignment_id")]
 AdminLimitParam = Annotated[int, Query(ge=1, le=100, description="Maximum accounts per page (max 100)")]
 AdminOffsetParam = Annotated[int, Query(ge=0, description="Zero-based pagination offset")]
 
@@ -197,6 +201,112 @@ def get_admin_overview(
 ) -> SecurityAccountOverviewResponse:
     _apply_no_store_headers(response)
     return AdminAccountService(db=db, settings=settings).get_overview()
+
+
+@router.post(
+    "/assignments",
+    response_model=DoctorPatientAssignmentResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Assign a patient to an active doctor or auditor account (Admin only)",
+)
+def create_patient_assignment(
+    payload: AdminCreateAssignmentRequest,
+    response: Response,
+    actor: AuthContext = Depends(require_admin),
+    db: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
+) -> DoctorPatientAssignmentResponse:
+    _apply_no_store_headers(response)
+    return AdminAccountService(db=db, settings=settings).create_assignment(
+        payload=payload,
+        actor=actor,
+    )
+
+
+@router.get(
+    "/assignments",
+    response_model=PaginatedResponse[DoctorPatientAssignmentResponse],
+    summary="List clinician-to-patient assignments with pagination and filters (Admin only)",
+)
+def list_patient_assignments(
+    response: Response,
+    limit: AdminLimitParam = 20,
+    offset: AdminOffsetParam = 0,
+    doctor_user_id: Annotated[int | None, Query(gt=0)] = None,
+    subject_id: Annotated[int | None, Query(gt=0)] = None,
+    is_active: bool | None = Query(default=None, description="Filter by active/revoked status"),
+    db: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
+) -> PaginatedResponse[DoctorPatientAssignmentResponse]:
+    _apply_no_store_headers(response)
+    return AdminAccountService(db=db, settings=settings).list_assignments(
+        limit=limit,
+        offset=offset,
+        doctor_user_id=doctor_user_id,
+        subject_id=subject_id,
+        is_active=is_active,
+    )
+
+
+@router.get(
+    "/users/{user_id}/assignments",
+    response_model=PaginatedResponse[DoctorPatientAssignmentResponse],
+    summary="List patient assignments for a specific clinician (Admin only)",
+)
+def list_clinician_assignments(
+    user_id: UserIdParam,
+    response: Response,
+    limit: AdminLimitParam = 50,
+    offset: AdminOffsetParam = 0,
+    is_active: bool | None = Query(default=None, description="Filter by active/revoked status"),
+    db: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
+) -> PaginatedResponse[DoctorPatientAssignmentResponse]:
+    _apply_no_store_headers(response)
+    return AdminAccountService(db=db, settings=settings).list_user_assignments(
+        user_id=user_id,
+        limit=limit,
+        offset=offset,
+        is_active=is_active,
+    )
+
+
+@router.delete(
+    "/assignments/{assignment_id}",
+    response_model=AdminAssignmentActionResponse,
+    summary="Revoke a clinician-to-patient assignment while preserving history (Admin only)",
+)
+def revoke_patient_assignment(
+    assignment_id: AssignmentIdParam,
+    response: Response,
+    actor: AuthContext = Depends(require_admin),
+    db: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
+) -> AdminAssignmentActionResponse:
+    _apply_no_store_headers(response)
+    return AdminAccountService(db=db, settings=settings).revoke_assignment(
+        assignment_id=assignment_id,
+        actor=actor,
+    )
+
+
+@router.post(
+    "/assignments/{assignment_id}/restore",
+    response_model=AdminAssignmentActionResponse,
+    summary="Restore a previously revoked patient assignment if valid and non-conflicting (Admin only)",
+)
+def restore_patient_assignment(
+    assignment_id: AssignmentIdParam,
+    response: Response,
+    actor: AuthContext = Depends(require_admin),
+    db: Session = Depends(get_db_session_dep),
+    settings: AppSettings = Depends(get_app_settings),
+) -> AdminAssignmentActionResponse:
+    _apply_no_store_headers(response)
+    return AdminAccountService(db=db, settings=settings).restore_assignment(
+        assignment_id=assignment_id,
+        actor=actor,
+    )
 
 
 @security_router.get(

@@ -1,4 +1,4 @@
-# CLARA — API Documentation (Phases 3A–6B)
+# CLARA — API Documentation (Phases 3A–6C)
 
 Base URL (local development): `http://127.0.0.1:8000`
 
@@ -61,13 +61,13 @@ CLARA enforces three clinician/staff roles loaded authoritatively from PostgreSQ
 | Operation | `doctor` | `admin` | `auditor` |
 | :--- | :---: | :---: | :---: |
 | Login, `/auth/me`, logout, change own password | Yes | Yes | Yes |
-| View clinical patient records & labs (`/patients/*`, `/retrieve`) | Yes* | Yes | Yes |
-| Generate summaries & ask clinical questions (`/summary-preview`, `/handoff-summary`, `/ask`) | Yes* | Yes | No (`403`) |
-| Use patient chatbot (`/chat/history`, `/chat`, `DELETE /chat/history`) | Yes* | Yes | No (`403`) |
-| Admin account management (`/api/v1/admin/*`) | No (`403`) | Yes | No (`403`) |
+| View clinical patient records & labs (`/patients/*`, `/retrieve`) | Assigned Only | Yes (All) | Assigned Only (Read-Only) |
+| Generate summaries & ask clinical questions (`/summary-preview`, `/handoff-summary`, `/ask`) | Assigned Only | Yes (All) | No (`403`) |
+| Use patient chatbot (`/chat/history`, `/chat`, `DELETE /chat/history`, `/chat/sessions/{id}`) | Assigned & Own Session Only | Own Session Only | No (`403`) |
+| Admin account & assignment management (`/api/v1/admin/*`) | No (`403`) | Yes | No (`403`) |
 | Read-only security/account metadata (`GET /api/v1/security/overview`) | No (`403`) | Yes | Yes |
 
-> *\*Note:* Patient-to-doctor assignment authorization is **not yet implemented** and is scoped for Phase 6C.
+> *Phase 6C Enforced:* `doctor` and `auditor` accounts require an active `doctor_patient_assignments` record for every patient-specific route, and `GET /api/v1/patients` applies the assignment filter in SQL prior to pagination and total counts. Frontend login UI and `HttpOnly` cookie/CSRF integration are **not yet implemented** (planned for Phase 6D).
 
 All `/api/v1/admin/*` and `/api/v1/security/*` endpoints strictly require a verified Bearer JWT backed by an active database session (never bypassed in local dev) and emit `Cache-Control: no-store` and `Pragma: no-cache`.
 
@@ -82,6 +82,20 @@ All `/api/v1/admin/*` and `/api/v1/security/*` endpoints strictly require a veri
 | `POST /api/v1/admin/users/{user_id}/revoke-sessions` | `admin` | Immediately revoke all active sessions for the specified account. |
 | `GET /api/v1/admin/overview` | `admin` | Safe aggregate account statistics (`total_accounts`, `active_accounts`, `inactive_accounts`, `locked_accounts`, `accounts_by_role`, `active_sessions`, security flags). Zero clinical patient data. |
 | `GET /api/v1/security/overview` | `admin`, `auditor` | Read-only aggregate account and security posture metadata (zero clinical patient data, zero PII/secrets). |
+
+---
+
+## 2D. Admin Patient Assignment Management (`/api/v1/admin/assignments` — Phase 6C)
+
+All patient assignment management routes require `admin` privileges (`require_admin`) and emit `Cache-Control: no-store`.
+
+| Method & Path | Role Required | Description |
+| :--- | :--- | :--- |
+| `POST /api/v1/admin/assignments` | `admin` | Assign a patient (`subject_id`) to an active `doctor` or `auditor` (`doctor_user_id`), recording `assigned_by_user_id`. Rejects inactive/ineligible users (`400`), missing user/patient (`404`), and duplicate active assignments (`409`, reinforced by partial unique index). |
+| `GET /api/v1/admin/assignments` | `admin` | Paginated assignment listing (`limit` 1..100, `offset >= 0`) with optional filters `doctor_user_id`, `subject_id`, and `is_active`. |
+| `GET /api/v1/admin/users/{user_id}/assignments` | `admin` | List all active/revoked patient assignments for a specific clinician. |
+| `DELETE /api/v1/admin/assignments/{assignment_id}` | `admin` | Soft-revoke an assignment (`is_active=false`, `revoked_at=now`), preserving history and immediately blocking subsequent clinician access (`403`). |
+| `POST /api/v1/admin/assignments/{assignment_id}/restore` | `admin` | Restore a revoked assignment if the clinician is still active/eligible and no conflicting active assignment exists (`409` on conflict). |
 
 ---
 
@@ -111,9 +125,10 @@ All patient endpoints validate `subject_id > 0` (`422` on non-integer or `<= 0`;
 | `GET /api/v1/patients/{subject_id}/labs/trends/{itemid}` | `start_time`, `end_time`, `hadm_id`, `limit` (`100`), `offset` (`0`) | **Phase 3B:** Chronological trend series for one `itemid` with duplicate-timestamp detection, missing-numeric preservation, source-flag vs. derived-range distinction, and unit-safe delta calculation |
 | `POST /api/v1/patients/{subject_id}/retrieve` | JSON body: `{"question": "...", "top_k": 10, "retrieval_mode": "auto\|sql\|vector\|hybrid", "sql_limit_per_domain": 12, "similarity_threshold": null, "hadm_id": null}` | **Phase 4C:** Patient-scoped hybrid retrieval returning SQL candidates, `pgvector` semantic matches, deduplicated weighted-fusion evidence, provenance references, retrieval metadata, and stage latency timings |
 | `POST /api/v1/patients/{subject_id}/ask` | JSON body: `{"question": "...", "hadm_id": null, "use_llm": true, "retrieval_mode": "auto"}` | **Phase 3B + 4C + 5B:** Grounded clinician Q&A powered by hybrid SQL + `pgvector` retrieval fusion -> `[E#]`-indexed truncation-safe evidence context -> local Ollama (`llama3.2:latest`, configurable via `OLLAMA_MODEL` / `OLLAMA_NUM_CTX`) with strict `[E#]`-to-`source_reference` allowlist verification (or deterministic fallback / `insufficient_evidence_guard` for unavailable clinical notes, radiology reports, drug allergies, and social history) |
-| `GET /api/v1/patients/{subject_id}/chat/history` | — | **Phase 3D:** Retrieve or initialize the isolated persistent chat session and chronological message history for `subject_id` |
-| `POST /api/v1/patients/{subject_id}/chat` | JSON body: `{"message": "...", "hadm_id": null, "use_llm": true}` | **Phase 3D + 4C:** Send a patient-scoped chat message using same-patient follow-up context -> hybrid SQL + `pgvector` retrieval -> local Ollama (or deterministic fallback / `insufficient_evidence` guard) -> persist both user and assistant messages strictly under `(session_id, subject_id)` |
-| `DELETE /api/v1/patients/{subject_id}/chat/history` | — | **Phase 3D:** Clear ONLY the selected patient's persistent chat messages without affecting any other patient's session |
+| `GET /api/v1/patients/{subject_id}/chat/history` | — | **Phase 3D + 6C:** Retrieve or initialize the authenticated clinician's isolated persistent chat session and chronological history strictly for `(owner_user_id, subject_id)`. Legacy pre-auth sessions (`is_legacy=true`) are never exposed. |
+| `GET /api/v1/patients/{subject_id}/chat/sessions/{session_id}` | — | **Phase 6C:** Retrieve a specific chat session by ID strictly if owned by `(owner_user_id, subject_id)` and not legacy (`404` for other clinicians' sessions, even for admins). |
+| `POST /api/v1/patients/{subject_id}/chat` | JSON body: `{"message": "...", "hadm_id": null, "use_llm": true}` (`extra="forbid"`) | **Phase 3D + 4C + 6C:** Send a patient-scoped chat message using same-clinician, same-patient follow-up context -> hybrid SQL + `pgvector` retrieval -> local Ollama (or deterministic fallback) -> persist strictly under `(session_id, subject_id, owner_user_id)`. |
+| `DELETE /api/v1/patients/{subject_id}/chat/history` | — | **Phase 3D + 6C:** Clear ONLY the authenticated clinician's persistent chat messages for `subject_id` without affecting any other clinician's or legacy session. |
 
 ### Example `POST /api/v1/patients/{subject_id}/ask` Request & Response Structure
 

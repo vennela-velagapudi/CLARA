@@ -9,7 +9,12 @@ from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db_session_dep, get_ollama_client
 from backend.core.config import AppSettings, get_app_settings
-from backend.core.rbac import require_clinical_generation, require_clinical_read
+from backend.core.rbac import (
+    Role,
+    require_clinical_read,
+    require_patient_access,
+    require_patient_generation_access,
+)
 from backend.core.security import AuthContext
 from backend.llm.ollama_client import OllamaClient
 from backend.retrieval.clinical_repository import ClinicalRepository
@@ -53,15 +58,24 @@ def list_patients(
     offset: OffsetParam = 0,
     gender: Annotated[str | None, Query(pattern="^[MFmf]$")] = None,
     session: Session = Depends(get_db_session_dep),
-    _auth: AuthContext = Depends(require_clinical_read),
+    auth: AuthContext = Depends(require_clinical_read),
 ) -> PaginatedResponse[PatientSummaryItem]:
     repo = ClinicalRepository(session)
-    return repo.list_patients(limit=limit, offset=offset, gender=gender)
+    assigned_to_user_id: int | None = None
+    if auth.auth_mode == "jwt" and auth.role in {Role.DOCTOR.value, Role.AUDITOR.value}:
+        assigned_to_user_id = auth.user_id if auth.user_id is not None else -1
+    return repo.list_patients(
+        limit=limit,
+        offset=offset,
+        gender=gender,
+        assigned_to_user_id=assigned_to_user_id,
+    )
 
 
 @router.get(
     "/{subject_id}",
     response_model=PatientDetailResponse,
+    dependencies=[Depends(require_patient_access)],
     summary="Retrieve patient demographics and structured domain counts",
 )
 def get_patient(
@@ -74,6 +88,7 @@ def get_patient(
 @router.get(
     "/{subject_id}/admissions",
     response_model=PaginatedResponse[AdmissionItem],
+    dependencies=[Depends(require_patient_access)],
     summary="Retrieve patient-scoped hospital admissions",
 )
 def get_patient_admissions(
@@ -88,6 +103,7 @@ def get_patient_admissions(
 @router.get(
     "/{subject_id}/diagnoses",
     response_model=PaginatedResponse[DiagnosisItem],
+    dependencies=[Depends(require_patient_access)],
     summary="Retrieve patient-scoped ICD diagnoses joined with descriptions",
 )
 def get_patient_diagnoses(
@@ -105,6 +121,7 @@ def get_patient_diagnoses(
 @router.get(
     "/{subject_id}/labs",
     response_model=PaginatedResponse[LabEventItem],
+    dependencies=[Depends(require_patient_access)],
     summary="Retrieve patient-scoped laboratory results (preserving nullable hadm_id and valuenum)",
 )
 def get_patient_labs(
@@ -127,6 +144,7 @@ def get_patient_labs(
 @router.get(
     "/{subject_id}/medications",
     response_model=PaginatedResponse[MedicationItem],
+    dependencies=[Depends(require_patient_access)],
     summary="Retrieve patient-scoped prescriptions preserving text NDC/GSN codes",
 )
 def get_patient_medications(
@@ -144,6 +162,7 @@ def get_patient_medications(
 @router.get(
     "/{subject_id}/procedures",
     response_model=PaginatedResponse[ProcedureItem],
+    dependencies=[Depends(require_patient_access)],
     summary="Retrieve patient-scoped ICD and ICU bedside procedures",
 )
 def get_patient_procedures(
@@ -161,6 +180,7 @@ def get_patient_procedures(
 @router.get(
     "/{subject_id}/timeline",
     response_model=PaginatedResponse[TimelineEventItem],
+    dependencies=[Depends(require_patient_access)],
     summary="Retrieve unified chronological patient-scoped clinical timeline",
 )
 def get_patient_timeline(
@@ -178,6 +198,7 @@ def get_patient_timeline(
 @router.get(
     "/{subject_id}/icu-stays",
     response_model=PaginatedResponse[IcuStayItem],
+    dependencies=[Depends(require_patient_access)],
     summary="Retrieve patient-scoped ICU stays",
 )
 def get_patient_icu_stays(
@@ -192,6 +213,7 @@ def get_patient_icu_stays(
 @router.get(
     "/{subject_id}/transfers",
     response_model=PaginatedResponse[TransferItem],
+    dependencies=[Depends(require_patient_access)],
     summary="Retrieve patient-scoped hospital and care-unit transfers",
 )
 def get_patient_transfers(
@@ -206,6 +228,7 @@ def get_patient_transfers(
 @router.get(
     "/{subject_id}/services",
     response_model=PaginatedResponse[ServiceItem],
+    dependencies=[Depends(require_patient_access)],
     summary="Retrieve patient-scoped hospital service handoffs",
 )
 def get_patient_services(
@@ -220,6 +243,7 @@ def get_patient_services(
 @router.get(
     "/{subject_id}/microbiology",
     response_model=PaginatedResponse[MicrobiologyItem],
+    dependencies=[Depends(require_patient_access)],
     summary="Retrieve patient-scoped microbiology culture and susceptibility records",
 )
 def get_patient_microbiology(
@@ -234,7 +258,7 @@ def get_patient_microbiology(
 @router.get(
     "/{subject_id}/summary-preview",
     response_model=LongitudinalSummaryResponse,
-    dependencies=[Depends(require_clinical_generation)],
+    dependencies=[Depends(require_patient_generation_access)],
     summary="Phase 3A longitudinal summary foundation (local Ollama with deterministic fallback)",
 )
 def get_patient_summary_preview(

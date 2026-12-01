@@ -478,7 +478,7 @@ def test_database_error_handler_exposes_safe_dev_diagnostics_only_in_dev() -> No
     prod_app.dependency_overrides[get_db_session_dep] = broken_session
     prod_app.dependency_overrides[require_clinical_access] = lambda: AuthContext(
         authenticated=True,
-        role="doctor",
+        role="admin",
         auth_mode="jwt",
         user_id=1,
     )

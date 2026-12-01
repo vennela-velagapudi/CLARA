@@ -21,7 +21,7 @@ from sqlalchemy.pool import StaticPool
 from backend.core.auth_crypto import hash_password
 from backend.core.config import AppSettings
 from backend.core.security import AuthContext
-from backend.db.models import Admission, Base, Patient, User
+from backend.db.models import Admission, Base, DoctorPatientAssignment, Patient, User
 from backend.main import create_app
 from backend.services.admin_service import AdminAccountService
 
@@ -75,38 +75,58 @@ def _build_rbac_test_app():
                 is_edouttime_before_edregtime=False,
             )
         )
+        admin1 = User(
+            email="admin.one@hospital.org",
+            full_name="Admin One",
+            password_hash=hash_password(STRONG_PW),
+            role="admin",
+            department="Clinical Informatics",
+            is_active=True,
+        )
+        admin2 = User(
+            email="admin.two@hospital.org",
+            full_name="Admin Two",
+            password_hash=hash_password(STRONG_PW),
+            role="admin",
+            department="Clinical Informatics",
+            is_active=True,
+        )
+        doc1 = User(
+            email="doctor.one@hospital.org",
+            full_name="Dr. Maya Patel",
+            password_hash=hash_password(STRONG_PW),
+            role="doctor",
+            department="Internal Medicine",
+            is_active=True,
+        )
+        aud1 = User(
+            email="auditor.one@hospital.org",
+            full_name="Alex Compliance",
+            password_hash=hash_password(STRONG_PW),
+            role="auditor",
+            department="Compliance",
+            is_active=True,
+        )
+        db.add_all([admin1, admin2, doc1, aud1])
+        db.flush()
         db.add_all(
             [
-                User(
-                    email="admin.one@hospital.org",
-                    full_name="Admin One",
-                    password_hash=hash_password(STRONG_PW),
-                    role="admin",
-                    department="Clinical Informatics",
+                DoctorPatientAssignment(
+                    doctor_user_id=doc1.user_id,
+                    subject_id=90001,
+                    assigned_by_user_id=admin1.user_id,
                     is_active=True,
                 ),
-                User(
-                    email="admin.two@hospital.org",
-                    full_name="Admin Two",
-                    password_hash=hash_password(STRONG_PW),
-                    role="admin",
-                    department="Clinical Informatics",
+                DoctorPatientAssignment(
+                    doctor_user_id=doc1.user_id,
+                    subject_id=90002,
+                    assigned_by_user_id=admin1.user_id,
                     is_active=True,
                 ),
-                User(
-                    email="doctor.one@hospital.org",
-                    full_name="Dr. Maya Patel",
-                    password_hash=hash_password(STRONG_PW),
-                    role="doctor",
-                    department="Internal Medicine",
-                    is_active=True,
-                ),
-                User(
-                    email="auditor.one@hospital.org",
-                    full_name="Alex Compliance",
-                    password_hash=hash_password(STRONG_PW),
-                    role="auditor",
-                    department="Compliance",
+                DoctorPatientAssignment(
+                    doctor_user_id=aud1.user_id,
+                    subject_id=90001,
+                    assigned_by_user_id=admin1.user_id,
                     is_active=True,
                 ),
             ]
@@ -208,7 +228,7 @@ def test_01_role_enforcement_across_admin_security_and_clinical_routes() -> None
             sec_resp = client.get("/api/v1/security/overview", headers=auditor_h)
             assert sec_resp.status_code == 200
             assert sec_resp.json()["total_accounts"] == 4
-            assert sec_resp.json()["patient_assignment_enforced"] is False
+            assert sec_resp.json()["patient_assignment_enforced"] is True
             assert client.get("/api/v1/patients", headers=auditor_h).status_code == 200
             assert client.get("/api/v1/patients/90001", headers=auditor_h).status_code == 200
             assert client.get("/api/v1/patients/90001/admissions", headers=auditor_h).status_code == 200

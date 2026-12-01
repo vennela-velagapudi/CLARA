@@ -27,6 +27,7 @@ from backend.db.models import (
     DItem,
     DLabItem,
     DiagnosisIcd,
+    DoctorPatientAssignment,
     DrgCode,
     Emar,
     IcuProcedureEvent,
@@ -96,13 +97,21 @@ class ClinicalRepository:
         limit: int = 20,
         offset: int = 0,
         gender: str | None = None,
+        assigned_to_user_id: int | None = None,
     ) -> PaginatedResponse[PatientSummaryItem]:
         base_filter: list[Any] = []
         if gender is not None:
             base_filter.append(Patient.gender == gender.upper())
 
-        total_stmt = select(func.count()).select_from(Patient).where(*base_filter)
-        total = int(self.session.execute(total_stmt).scalar_one())
+        total_stmt = select(func.count(Patient.subject_id)).select_from(Patient)
+        if assigned_to_user_id is not None:
+            total_stmt = total_stmt.join(
+                DoctorPatientAssignment,
+                (DoctorPatientAssignment.subject_id == Patient.subject_id)
+                & (DoctorPatientAssignment.doctor_user_id == assigned_to_user_id)
+                & (DoctorPatientAssignment.is_active.is_(True)),
+            )
+        total = int(self.session.execute(total_stmt.where(*base_filter)).scalar_one())
 
         adm_counts = (
             select(
@@ -121,13 +130,20 @@ class ClinicalRepository:
             .subquery()
         )
 
-        stmt = (
-            select(
-                Patient,
-                func.coalesce(adm_counts.c.admission_count, 0).label("admission_count"),
-                func.coalesce(icu_counts.c.icu_stay_count, 0).label("icu_stay_count"),
+        stmt = select(
+            Patient,
+            func.coalesce(adm_counts.c.admission_count, 0).label("admission_count"),
+            func.coalesce(icu_counts.c.icu_stay_count, 0).label("icu_stay_count"),
+        )
+        if assigned_to_user_id is not None:
+            stmt = stmt.join(
+                DoctorPatientAssignment,
+                (DoctorPatientAssignment.subject_id == Patient.subject_id)
+                & (DoctorPatientAssignment.doctor_user_id == assigned_to_user_id)
+                & (DoctorPatientAssignment.is_active.is_(True)),
             )
-            .outerjoin(adm_counts, Patient.subject_id == adm_counts.c.subject_id)
+        stmt = (
+            stmt.outerjoin(adm_counts, Patient.subject_id == adm_counts.c.subject_id)
             .outerjoin(icu_counts, Patient.subject_id == icu_counts.c.subject_id)
             .where(*base_filter)
             .order_by(Patient.subject_id.asc())

@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.schemas.common import PaginationMeta
 
@@ -176,6 +176,8 @@ class LabRecentItem(BaseModel):
 
 class ClinicianQuestionRequest(BaseModel):
     """Validated clinician question payload scoped to a patient."""
+
+    model_config = ConfigDict(extra="forbid")
 
     question: str = Field(
         min_length=3,

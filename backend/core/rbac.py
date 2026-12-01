@@ -20,9 +20,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from enum import StrEnum
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Path, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
+from backend.api.deps import get_db_session_dep
 from backend.core.security import AuthContext, get_current_user, require_clinical_access
+from backend.db.models import DoctorPatientAssignment
 
 
 class Role(StrEnum):
@@ -101,3 +105,75 @@ require_auditor_or_admin = require_roles(Role.ADMIN, Role.AUDITOR)
 require_clinical_read = require_clinical_roles(Role.DOCTOR, Role.ADMIN, Role.AUDITOR)
 require_clinical_generation = require_clinical_roles(Role.DOCTOR, Role.ADMIN)
 require_clinical_chat = require_clinical_roles(Role.DOCTOR, Role.ADMIN)
+
+PATIENT_ACCESS_DENIED_DETAIL = "You are not authorized to access this patient."
+
+
+def _verify_patient_assignment(
+    *,
+    subject_id: int,
+    auth_ctx: AuthContext,
+    db: Session,
+) -> AuthContext:
+    """Enforce active clinician-to-patient assignment authorization for non-admin JWT users.
+
+    - Local dev bypass (`local_dev_bypass`, dev/test only) and legacy service token (`token`)
+      are permitted for backward compatibility with local development and regression tests.
+    - `admin` accounts are authorized for all demo patients.
+    - `doctor` and `auditor` accounts require an active `doctor_patient_assignments` row for
+      `(auth_ctx.user_id, subject_id)`. Checked before any patient lookup to avoid leaking
+      whether an inaccessible `subject_id` exists.
+    """
+    if auth_ctx.auth_mode in {"local_dev_bypass", "token"}:
+        return auth_ctx
+
+    if auth_ctx.role == Role.ADMIN.value:
+        return auth_ctx
+
+    if auth_ctx.user_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=PATIENT_ACCESS_DENIED_DETAIL,
+        )
+
+    assignment_id = db.execute(
+        select(DoctorPatientAssignment.assignment_id).where(
+            DoctorPatientAssignment.doctor_user_id == auth_ctx.user_id,
+            DoctorPatientAssignment.subject_id == subject_id,
+            DoctorPatientAssignment.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
+    if assignment_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=PATIENT_ACCESS_DENIED_DETAIL,
+        )
+
+    return auth_ctx
+
+
+def require_patient_access(
+    subject_id: int = Path(..., gt=0, description="MIMIC-IV patient subject_id"),
+    auth_ctx: AuthContext = Depends(require_clinical_read),
+    db: Session = Depends(get_db_session_dep),
+) -> AuthContext:
+    """Authorize read access to a specific patient (`doctor`/`auditor` assigned, or `admin`)."""
+    return _verify_patient_assignment(subject_id=subject_id, auth_ctx=auth_ctx, db=db)
+
+
+def require_patient_generation_access(
+    subject_id: int = Path(..., gt=0, description="MIMIC-IV patient subject_id"),
+    auth_ctx: AuthContext = Depends(require_clinical_generation),
+    db: Session = Depends(get_db_session_dep),
+) -> AuthContext:
+    """Authorize summary/Q&A generation for a specific patient (`doctor` assigned, or `admin`)."""
+    return _verify_patient_assignment(subject_id=subject_id, auth_ctx=auth_ctx, db=db)
+
+
+def require_patient_chat_access(
+    subject_id: int = Path(..., gt=0, description="MIMIC-IV patient subject_id"),
+    auth_ctx: AuthContext = Depends(require_clinical_chat),
+    db: Session = Depends(get_db_session_dep),
+) -> AuthContext:
+    """Authorize patient chatbot access for a specific patient (`doctor` assigned, or `admin`)."""
+    return _verify_patient_assignment(subject_id=subject_id, auth_ctx=auth_ctx, db=db)

@@ -5,13 +5,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.schemas.intelligence import EvidenceItem
 
 
 class PatientChatMessageRequest(BaseModel):
     """Clinician chat message strictly scoped to the route's subject_id."""
+
+    model_config = ConfigDict(extra="forbid")
 
     message: str = Field(..., min_length=3, max_length=500)
     hadm_id: int | None = Field(default=None, gt=0)
@@ -53,10 +55,11 @@ class PatientChatMessageItem(BaseModel):
 
 
 class PatientChatHistoryResponse(BaseModel):
-    """Persistent conversation history strictly scoped to a single patient."""
+    """Persistent conversation history strictly scoped to a single clinician and patient."""
 
     session_id: int
     subject_id: int
+    owner_user_id: int | None = None
     created_at: datetime
     updated_at: datetime
     message_count: int
@@ -69,15 +72,17 @@ class PatientChatTurnResponse(BaseModel):
 
     session_id: int
     subject_id: int
+    owner_user_id: int | None = None
     user_message: PatientChatMessageItem
     assistant_message: PatientChatMessageItem
     dataset_limitations: list[str]
 
 
 class PatientChatClearResponse(BaseModel):
-    """Confirmation that only the target patient's chat messages were cleared."""
+    """Confirmation that only the caller's target patient chat messages were cleared."""
 
     session_id: int
     subject_id: int
+    owner_user_id: int | None = None
     cleared_messages_count: int
     status: Literal["cleared"] = "cleared"

@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.auth_crypto import PasswordPolicyError, hash_password
@@ -23,13 +24,16 @@ from backend.core.config import AppSettings
 from backend.core.logging import get_logger
 from backend.core.rbac import Role, VALID_ROLES
 from backend.core.security import AuthContext
-from backend.db.models import AuthSession, User
+from backend.db.models import AuthSession, DoctorPatientAssignment, Patient, User
 from backend.schemas.admin import (
+    AdminAssignmentActionResponse,
+    AdminCreateAssignmentRequest,
     AdminCreateUserRequest,
     AdminRevokeSessionsResponse,
     AdminUpdateUserRequest,
     AdminUserActionResponse,
     AdminUserResponse,
+    DoctorPatientAssignmentResponse,
     SecurityAccountOverviewResponse,
 )
 from backend.schemas.common import PaginatedResponse, PaginationMeta
@@ -488,5 +492,277 @@ class AdminAccountService:
             auth_enabled=self.settings.api_auth_enabled,
             jwt_configured=self.settings.has_valid_jwt_secret,
             rbac_enforced=True,
-            patient_assignment_enforced=False,
+            patient_assignment_enforced=True,
+        )
+
+    # ------------------------------------------------------------------
+    # Phase 6C — Clinician-to-Patient Assignment Management
+    # ------------------------------------------------------------------
+
+    _ASSIGNABLE_ROLES: frozenset[str] = frozenset({Role.DOCTOR.value, Role.AUDITOR.value})
+
+    def _to_assignment_response(
+        self,
+        assignment: DoctorPatientAssignment,
+        clinician: User,
+        *,
+        now: datetime,
+    ) -> DoctorPatientAssignmentResponse:
+        return DoctorPatientAssignmentResponse(
+            assignment_id=assignment.assignment_id,
+            doctor_user_id=assignment.doctor_user_id,
+            doctor_email=clinician.email,
+            doctor_full_name=clinician.full_name,
+            doctor_role=clinician.role,
+            subject_id=assignment.subject_id,
+            assigned_by_user_id=assignment.assigned_by_user_id,
+            assigned_at=_as_utc(assignment.assigned_at) or now,
+            revoked_at=_as_utc(assignment.revoked_at),
+            is_active=assignment.is_active,
+            created_at=_as_utc(assignment.created_at) or now,
+            updated_at=_as_utc(assignment.updated_at) or now,
+        )
+
+    def create_assignment(
+        self,
+        *,
+        payload: AdminCreateAssignmentRequest,
+        actor: AuthContext,
+    ) -> DoctorPatientAssignmentResponse:
+        clinician = self.db.get(User, payload.doctor_user_id)
+        if clinician is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Clinician account not found.",
+            )
+        if not clinician.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot assign patients to an inactive account.",
+            )
+        if clinician.role not in self._ASSIGNABLE_ROLES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only doctor or auditor accounts can receive patient assignments.",
+            )
+
+        patient = self.db.get(Patient, payload.subject_id)
+        if patient is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Patient {payload.subject_id} not found.",
+            )
+
+        existing_active = self.db.execute(
+            select(DoctorPatientAssignment.assignment_id).where(
+                DoctorPatientAssignment.doctor_user_id == payload.doctor_user_id,
+                DoctorPatientAssignment.subject_id == payload.subject_id,
+                DoctorPatientAssignment.is_active.is_(True),
+            )
+        ).scalar_one_or_none()
+        if existing_active is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An active assignment already exists for this clinician and patient.",
+            )
+
+        now = _utc_now()
+        assignment = DoctorPatientAssignment(
+            doctor_user_id=payload.doctor_user_id,
+            subject_id=payload.subject_id,
+            assigned_by_user_id=actor.user_id,
+            assigned_at=now,
+            revoked_at=None,
+            is_active=True,
+        )
+        self.db.add(assignment)
+        try:
+            self.db.commit()
+            self.db.refresh(assignment)
+        except IntegrityError as exc:
+            self.db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An active assignment already exists for this clinician and patient.",
+            ) from exc
+
+        logger.info(
+            "Admin created patient assignment (actor_user_id=%s, assignment_id=%s, clinician_user_id=%s, subject_id=%s).",
+            actor.user_id,
+            assignment.assignment_id,
+            assignment.doctor_user_id,
+            assignment.subject_id,
+        )
+        return self._to_assignment_response(assignment, clinician, now=now)
+
+    def list_assignments(
+        self,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        doctor_user_id: int | None = None,
+        subject_id: int | None = None,
+        is_active: bool | None = None,
+    ) -> PaginatedResponse[DoctorPatientAssignmentResponse]:
+        filters = []
+        if doctor_user_id is not None:
+            filters.append(DoctorPatientAssignment.doctor_user_id == doctor_user_id)
+        if subject_id is not None:
+            filters.append(DoctorPatientAssignment.subject_id == subject_id)
+        if is_active is not None:
+            filters.append(DoctorPatientAssignment.is_active.is_(is_active))
+
+        total = int(
+            self.db.execute(
+                select(func.count(DoctorPatientAssignment.assignment_id)).where(*filters)
+            ).scalar_one()
+            or 0
+        )
+
+        rows = self.db.execute(
+            select(DoctorPatientAssignment, User)
+            .join(User, DoctorPatientAssignment.doctor_user_id == User.user_id)
+            .where(*filters)
+            .order_by(DoctorPatientAssignment.assignment_id.desc())
+            .offset(offset)
+            .limit(limit)
+        ).all()
+
+        now = _utc_now()
+        items = [
+            self._to_assignment_response(assign, clinician, now=now)
+            for assign, clinician in rows
+        ]
+        return PaginatedResponse[DoctorPatientAssignmentResponse](
+            items=items,
+            pagination=PaginationMeta(
+                total=total,
+                limit=limit,
+                offset=offset,
+                has_more=(offset + len(items)) < total,
+            ),
+        )
+
+    def list_user_assignments(
+        self,
+        *,
+        user_id: int,
+        limit: int = 50,
+        offset: int = 0,
+        is_active: bool | None = None,
+    ) -> PaginatedResponse[DoctorPatientAssignmentResponse]:
+        self._get_user_or_404(user_id)
+        return self.list_assignments(
+            limit=limit,
+            offset=offset,
+            doctor_user_id=user_id,
+            is_active=is_active,
+        )
+
+    def revoke_assignment(
+        self,
+        *,
+        assignment_id: int,
+        actor: AuthContext,
+    ) -> AdminAssignmentActionResponse:
+        assignment = self.db.get(DoctorPatientAssignment, assignment_id)
+        if assignment is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Patient assignment not found.",
+            )
+        if not assignment.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Patient assignment is already revoked.",
+            )
+
+        now = _utc_now()
+        assignment.is_active = False
+        assignment.revoked_at = now
+        self.db.commit()
+        self.db.refresh(assignment)
+
+        clinician = self._get_user_or_404(assignment.doctor_user_id)
+        logger.info(
+            "Admin revoked patient assignment (actor_user_id=%s, assignment_id=%s, clinician_user_id=%s, subject_id=%s).",
+            actor.user_id,
+            assignment.assignment_id,
+            assignment.doctor_user_id,
+            assignment.subject_id,
+        )
+        return AdminAssignmentActionResponse(
+            detail="Patient assignment revoked; historical record preserved.",
+            assignment=self._to_assignment_response(assignment, clinician, now=now),
+        )
+
+    def restore_assignment(
+        self,
+        *,
+        assignment_id: int,
+        actor: AuthContext,
+    ) -> AdminAssignmentActionResponse:
+        assignment = self.db.get(DoctorPatientAssignment, assignment_id)
+        if assignment is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Patient assignment not found.",
+            )
+        if assignment.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Patient assignment is already active.",
+            )
+
+        clinician = self.db.get(User, assignment.doctor_user_id)
+        if clinician is None or not clinician.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot restore assignment for an inactive or missing account.",
+            )
+        if clinician.role not in self._ASSIGNABLE_ROLES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot restore assignment because clinician role is not eligible.",
+            )
+
+        conflict = self.db.execute(
+            select(DoctorPatientAssignment.assignment_id).where(
+                DoctorPatientAssignment.doctor_user_id == assignment.doctor_user_id,
+                DoctorPatientAssignment.subject_id == assignment.subject_id,
+                DoctorPatientAssignment.is_active.is_(True),
+                DoctorPatientAssignment.assignment_id != assignment.assignment_id,
+            )
+        ).scalar_one_or_none()
+        if conflict is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Another active assignment already exists for this clinician and patient.",
+            )
+
+        now = _utc_now()
+        assignment.is_active = True
+        assignment.revoked_at = None
+        assignment.assigned_by_user_id = actor.user_id
+        assignment.assigned_at = now
+        try:
+            self.db.commit()
+            self.db.refresh(assignment)
+        except IntegrityError as exc:
+            self.db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Another active assignment already exists for this clinician and patient.",
+            ) from exc
+
+        logger.info(
+            "Admin restored patient assignment (actor_user_id=%s, assignment_id=%s, clinician_user_id=%s, subject_id=%s).",
+            actor.user_id,
+            assignment.assignment_id,
+            assignment.doctor_user_id,
+            assignment.subject_id,
+        )
+        return AdminAssignmentActionResponse(
+            detail="Patient assignment restored successfully.",
+            assignment=self._to_assignment_response(assignment, clinician, now=now),
         )

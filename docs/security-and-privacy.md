@@ -1,6 +1,6 @@
-# CLARA — Security, Privacy & Clinical Data Governance (Phases 0–6B)
+# CLARA — Security, Privacy & Clinical Data Governance (Phases 0–6C)
 
-This document summarizes the privacy, compliance, authentication, role-based access control, and security controls enforced across Phases 0–6B of CLARA.
+This document summarizes the privacy, compliance, authentication, role-based access control, patient-level authorization, and chat ownership controls enforced across Phases 0–6C of CLARA.
 
 ---
 
@@ -44,7 +44,13 @@ This document summarizes the privacy, compliance, authentication, role-based acc
   - **Authoritative Database Role Enforcement:** Every authenticated request resolves `AuthContext.role` directly from PostgreSQL `users.role` (never trusting frontend headers, request bodies, or stale JWT `role` claims), so role promotions and demotions take effect immediately even for existing access tokens.
   - **Least-Privilege Clinical Separation:** `auditor` accounts may view clinical records and read-only security metadata (`GET /api/v1/security/overview`) but receive `403 Forbidden` on summary generation (`/summary-preview`, `/handoff-summary`), clinical Q&A (`/ask`), patient chat (`/chat*`), and all `/api/v1/admin/*` endpoints. `doctor` accounts receive `403 Forbidden` on all `/api/v1/admin/*` and `/api/v1/security/*` endpoints before resource lookups occur (preventing account ID enumeration).
   - **Administrative Safeguards (`backend/services/admin_service.py`):** No public registration or unauthenticated admin bootstrap exists. Admin APIs prevent mass assignment (`extra="forbid"`), reject duplicate emails (`409`), block self-deactivation and self-demotion (`400`), protect the last active administrator (`409`), and immediately revoke all active `auth_sessions` upon account deactivation or `/revoke-sessions`.
-  - **Known Limitation Prior to Phase 6C:** Patient-to-doctor assignment authorization (`doctor_patient_assignments`) and per-user patient chat ownership are **not yet enforced**; any authenticated `doctor` or `admin` can currently access all 100 demo patients until Phase 6C is implemented.
+- **Phase 6C Patient Assignment Authorization & Per-User Chat Ownership:**
+  - **Clinician-to-Patient Assignments (`0005_patient_access_and_chat`):** `doctor_patient_assignments` enforces at most one active assignment per `(doctor_user_id, subject_id)` via partial unique index `uq_doctor_patient_assignments_active` (`WHERE is_active IS TRUE`) and preserves full revocation history (`is_active=false`, `revoked_at`).
+  - **Centralized Patient Authorization (`require_patient_access`, `require_patient_generation_access`, `require_patient_chat_access`):** Applied across all 22 patient-specific endpoints. `doctor` and `auditor` accounts require an active assignment before any patient existence check executes (returning identical `403 Forbidden` for unassigned real and nonexistent `subject_id`s to prevent enumeration). `admin` accounts may access all demo patients and manage assignments.
+  - **SQL-Scoped Patient Directory:** `GET /api/v1/patients` joins `doctor_patient_assignments` in SQL prior to total counts, gender filtering, and pagination so doctors and auditors never observe unassigned patients.
+  - **Strict Request Schemas:** `ClinicianQuestionRequest`, `HybridRetrievalRequest`, and `PatientChatMessageRequest` set `extra="forbid"` so clients cannot inject `subject_id`, `session_id`, or `user_id` into request bodies.
+  - **Per-User Chat Ownership & Legacy Safeguard:** `patient_chat_sessions` and `patient_chat_messages` enforce clinician ownership via `owner_user_id`, partial unique index `uq_patient_chat_sessions_owner_subject`, and composite foreign key `(session_id, subject_id, owner_user_id)`. Two doctors assigned to the same patient receive independent sessions and isolated histories; admins do not automatically inherit access to other clinicians' private chat sessions. All 9 pre-Phase-6C legacy sessions are preserved with `owner_user_id=NULL, is_legacy=true` and remain strictly unreachable through normal clinician endpoints.
+  - **Known Limitation Prior to Phase 6D:** Frontend clinician login UI, in-memory token context, and `HttpOnly` refresh cookie/CSRF integration are **not yet implemented** (planned for Phase 6D).
 
 ---
 
