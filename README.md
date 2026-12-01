@@ -61,18 +61,17 @@ py scripts/inspect_dataset.py "<PATH_TO_MIMIC_IV_DEMO_2.2>" --output-dir data/au
 .venv\Scripts\python.exe scripts\clean_dataset.py "<PATH_TO_MIMIC_IV_DEMO_2.2>"
 ```
 
-#### 3. Phase 2 — Local PostgreSQL Setup, Migrations, Ingestion & Validation
+#### 3. Phase 2 & Phase 4A — Local PostgreSQL 16 + `pgvector` Setup, Migrations & Validation
 
-**Option A — Native Windows PostgreSQL 16 (via `winget`):**
+**Recommended (Active in Phase 4A) — Docker PostgreSQL 16 + `pgvector` (`pgvector/pgvector:pg16`):**
 ```powershell
-winget install --id PostgreSQL.PostgreSQL.16 --exact --source winget
-```
-> *Note on `pgvector`:* Default native Windows PostgreSQL 16 installers do not bundle `pgvector`. CLARA's Alembic migration detects `pgvector` availability automatically: when absent, `clinical_embeddings` uses a compatible `DOUBLE PRECISION[]` placeholder column and remains ready for native `vector(384)` upgrade once `pgvector` is installed (via Windows `pgvector` binaries, WSL2 `postgresql-16-pgvector`, or Docker `pgvector/pgvector:pg16`).
-
-**Option B — Reproducible Docker PostgreSQL 16 + `pgvector` (if Docker is installed):**
-```powershell
+# Start dedicated CLARA PostgreSQL 16 + pgvector container on 127.0.0.1:5433 (reads local .env)
 docker compose up -d postgres
+
+# Check container status and readiness
+docker ps --filter "name=clara-postgres"
 ```
+> *Active Runtime:* CLARA uses `pgvector/pgvector:pg16` (`PostgreSQL 16.16`, `pgvector 0.8.7`) bound strictly to `127.0.0.1:5433` with persistent Docker volume `clara_clara_pgdata`, leaving any separate Windows PostgreSQL service on port `5432` untouched. Alembic migration `0003_enable_pgvector_768` enables `CREATE EXTENSION vector`, upgrades `clinical_embeddings.embedding` to native `vector(768)` (matching local Ollama `nomic-embed-text`), and creates the HNSW cosine index `ix_clinical_embeddings_embedding_hnsw_cosine`. See [`docs/phase-4a-pgvector-report.md`](docs/phase-4a-pgvector-report.md) for backup and rollback/recovery procedures.
 
 **Configure Local Environment Variables (`.env` — never commit):**
 Copy [`.env.example`](.env.example) to `.env` and fill in your local `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `DATABASE_URL`.
@@ -123,6 +122,7 @@ For full backend design, API endpoints, Phase 3B clinical intelligence report, P
 - [`docs/phase-3b-clinical-intelligence-report.md`](docs/phase-3b-clinical-intelligence-report.md)
 - [`docs/phase-3c-frontend-report.md`](docs/phase-3c-frontend-report.md)
 - [`docs/phase-3d-patient-chatbot-report.md`](docs/phase-3d-patient-chatbot-report.md)
+- [`docs/phase-4a-pgvector-report.md`](docs/phase-4a-pgvector-report.md)
 - [`docs/local-llm-setup.md`](docs/local-llm-setup.md)
 - [`docs/security-and-privacy.md`](docs/security-and-privacy.md)
 
@@ -158,7 +158,8 @@ npm --prefix frontend run build
 - **Phase 3B — Clinical Intelligence Layer (Completed):** Complete 9-section longitudinal physician handoff summary (`/handoff-summary`), chronological lab trend analysis (`/labs/history`, `/labs/recent`, `/labs/trends`, `/labs/trends/{itemid}`), grounded clinician Q&A over structured evidence (`POST /ask`) with deterministic query routing and `insufficient_evidence` safeguards, traceable `EvidenceItem` provenance, synthetic & live test suite (`tests/test_phase3b_intelligence.py`), and [`docs/phase-3b-clinical-intelligence-report.md`](docs/phase-3b-clinical-intelligence-report.md).
 - **Phase 3C — Doctor-Facing Frontend Development (Completed):** Responsive Next.js 16 + React 19 + TypeScript + Tailwind CSS v4 clinical web application under [`frontend/`](frontend/) featuring Dashboard, Patient Directory, Patient Profile, Clinical Timeline, Recharts Laboratory Trends (with mixed-unit and missing-numeric guards), Longitudinal Handoff Summary, Clinician Q&A Assistant with expandable DB evidence provenance, Jest test suite (`frontend/__tests__/`), and [`docs/phase-3c-frontend-report.md`](docs/phase-3c-frontend-report.md).
 - **Phase 3D — Patient-Specific Persistent Chatbot (Completed):** Dedicated **"Ask CLARA about this Patient"** chatbot embedded inside every patient's summary/profile page (`/patients/[subject_id]`), backed by independent per-patient PostgreSQL sessions (`patient_chat_sessions` & `patient_chat_messages`, Alembic migration `0002_patient_chat_tables` with composite `(session_id, subject_id)` FK isolation), conversation-aware follow-up context scoped strictly to the active patient, `/api/v1/patients/{subject_id}/chat*` endpoints, automated isolation tests (`tests/test_phase3d_patient_chat.py`, `frontend/__tests__/patient-chatbot.test.tsx`), and [`docs/phase-3d-patient-chatbot-report.md`](docs/phase-3d-patient-chatbot-report.md).
-- **Phase 4 — Future Hardening & Optional Extensions (Planned):** Production clinician authentication/RBAC, automated end-to-end browser verification, and optional authorized MIMIC-IV clinical-note/`pgvector` RAG integration when full dataset access is provisioned.
+- **Phase 4A — PostgreSQL `pgvector` Setup & Verification (Completed):** Lossless staged migration and cutover to Docker `pgvector/pgvector:pg16` (`PostgreSQL 16.16`, `pgvector 0.8.7`) on `127.0.0.1:5433` (preserving original Windows cluster and external backup untouched), Alembic migration `0003_enable_pgvector_768` upgrading `clinical_embeddings.embedding` to native `vector(768)` (matching local Ollama `nomic-embed-text`) with HNSW cosine index (`vector_cosine_ops`), automated 768-dim vector insertion/similarity/dimension/isolation tests (`tests/test_phase4a_pgvector.py`), and [`docs/phase-4a-pgvector-report.md`](docs/phase-4a-pgvector-report.md).
+- **Phase 4B — Hybrid SQL + Vector Retrieval (Next):** Local embedding generation & patient-scoped hybrid SQL + `pgvector` retrieval pipeline over verified local clinical text sources.
 
 ---
 

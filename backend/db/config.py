@@ -33,10 +33,10 @@ class DatabaseSettings(BaseSettings):
 
     clara_processed_dir: str = Field(default="data/processed", alias="CLARA_PROCESSED_DIR")
     embedding_model: str = Field(
-        default="sentence-transformers/all-MiniLM-L6-v2",
+        default="nomic-embed-text:latest",
         alias="EMBEDDING_MODEL",
     )
-    embedding_dimension: int = Field(default=384, alias="EMBEDDING_DIMENSION")
+    embedding_dimension: int = Field(default=768, alias="EMBEDDING_DIMENSION")
 
     def build_database_url(self) -> str:
         """Return explicit DATABASE_URL or construct one safely from POSTGRES_* env vars."""

@@ -39,6 +39,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from pgvector.sqlalchemy import Vector
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -639,15 +640,13 @@ class MicrobiologyEvent(Base):
 
 
 class ClinicalEmbedding(Base):
-    """Future semantic retrieval table for authorized unstructured clinical text.
+    """Patient-scoped pgvector(768) storage table for local clinical embeddings.
 
     Notes:
-    - MIMIC-IV Demo 2.2 has NO `note/` module; no embeddings are generated in Phase 2.
-    - When PostgreSQL has `pgvector` installed, Alembic creates `embedding` as
-      native `vector(384)`. When `pgvector` is not yet installed (e.g., default
-      Windows PostgreSQL), Alembic creates `embedding` as `DOUBLE PRECISION[]`
-      so the table remains schema-compatible and cleanly upgradable once `pgvector`
-      is enabled via `CREATE EXTENSION vector`.
+    - Uses native PostgreSQL `vector(768)` (pgvector 0.8.7+, aligned with local
+      Ollama `nomic-embed-text`) with an HNSW cosine index (`vector_cosine_ops`)
+      provisioned by Alembic migration `0003_enable_pgvector_768`.
+    - Falls back to `JSON` only on SQLite for lightweight in-memory unit tests.
     """
 
     __tablename__ = "clinical_embeddings"
@@ -679,7 +678,10 @@ class ClinicalEmbedding(Base):
     content_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     embedding_model: Mapped[str] = mapped_column(String(128), nullable=False)
     embedding_dimension: Mapped[int] = mapped_column(Integer, nullable=False)
-    embedding: Mapped[list[float] | None] = mapped_column(ARRAY(Double), nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(768).with_variant(JSON(), "sqlite"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

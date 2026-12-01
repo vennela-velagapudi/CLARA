@@ -85,7 +85,9 @@ def database_health(
         clinical_tables_accessible=accessible_count,
         pgvector=PgVectorStatusSchema(
             available_on_server=vec_status.pgvector_available,
+            available_version=vec_status.pgvector_available_version,
             enabled_in_database=vec_status.pgvector_enabled,
+            enabled_version=vec_status.pgvector_enabled_version,
             clinical_embeddings_vector_column_type=vec_status.embedding_column_type,
             vector_search_ready=vec_status.vector_search_ready,
             status_note=vec_status.reason,

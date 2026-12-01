@@ -28,7 +28,9 @@ class VectorStorageStatus:
     """Honest status report for vector-search readiness."""
 
     pgvector_available: bool
+    pgvector_available_version: str | None
     pgvector_enabled: bool
+    pgvector_enabled_version: str | None
     embedding_column_type: str | None
     vector_search_ready: bool
     reason: str
@@ -38,22 +40,34 @@ def inspect_vector_storage_status(engine: Engine) -> VectorStorageStatus:
     """Inspect PostgreSQL honestly; never claim vector search is ready without pgvector."""
     pgv = check_pgvector_status(engine)
     available = bool(pgv["available_on_server"])
+    available_ver = pgv.get("available_version")
     enabled = bool(pgv["enabled_in_database"])
+    enabled_ver = pgv.get("enabled_version")
     col_type = pgv["clinical_embeddings_vector_column_type"]
     ready = available and enabled and col_type == "vector"
 
     if ready:
-        reason = "pgvector extension is enabled and clinical_embeddings.embedding uses native vector type."
+        ver_str = f" {enabled_ver}" if enabled_ver else ""
+        reason = (
+            f"pgvector{ver_str} extension is enabled and clinical_embeddings.embedding "
+            "uses native vector(768) storage."
+        )
+    elif available and enabled:
+        reason = (
+            "pgvector extension is enabled, but clinical_embeddings.embedding is still "
+            f"{col_type}; run Alembic migration 0003_enable_pgvector_768 to upgrade to vector(768)."
+        )
     else:
         reason = (
             "pgvector is not installed/enabled on the active PostgreSQL server; "
-            "clinical_embeddings.embedding is a DOUBLE PRECISION[] placeholder, not a vector index. "
-            "Production vector similarity retrieval is deferred until pgvector and authorized clinical notes are available."
+            "clinical_embeddings.embedding is a DOUBLE PRECISION[] placeholder, not a vector index."
         )
 
     return VectorStorageStatus(
         pgvector_available=available,
+        pgvector_available_version=available_ver,
         pgvector_enabled=enabled,
+        pgvector_enabled_version=enabled_ver,
         embedding_column_type=col_type,
         vector_search_ready=ready,
         reason=reason,
